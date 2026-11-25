@@ -59,6 +59,17 @@ function durationStats(values) {
 const localDay = (date, tzOffsetMin) => Math.floor((new Date(date).getTime() - tzOffsetMin * 60000) / DAY_MS)
 const dayLabel = (day) => new Date(day * DAY_MS).toISOString().slice(0, 10)
 
+/** The buckets of a period: day or week, the day number of the first one, the step in days and how many there are. */
+function bucketLayout(since, until, tzOffsetMin = 0) {
+  const first = localDay(since, tzOffsetMin)
+  const last = Math.max(first, localDay(until, tzOffsetMin))
+  const span = last - first + 1
+  const granularity = span <= MAX_DAILY_SPAN ? 'day' : 'week'
+  const step = granularity === 'day' ? 1 : 7
+  const count = Math.min(Math.ceil(span / step), MAX_BUCKETS)
+  return { first, step, count, granularity }
+}
+
 /**
  * Counts per day, or per week once the period is longer than 35 days, with every bucket present so a quiet
  * day shows as a gap. Days are the viewer's, not the server's.
@@ -67,12 +78,7 @@ const dayLabel = (day) => new Date(day * DAY_MS).toISOString().slice(0, 10)
  * @returns {{ granularity: 'day'|'week', buckets: { start: string, total: number, outcomes: object }[] }}
  */
 function bucketSeries(events, { since, until, tzOffsetMin = 0, keys }) {
-  const first = localDay(since, tzOffsetMin)
-  const last = Math.max(first, localDay(until, tzOffsetMin))
-  const span = last - first + 1
-  const granularity = span <= MAX_DAILY_SPAN ? 'day' : 'week'
-  const step = granularity === 'day' ? 1 : 7
-  const count = Math.min(Math.ceil(span / step), MAX_BUCKETS)
+  const { first, step, count, granularity } = bucketLayout(since, until, tzOffsetMin)
 
   const buckets = Array.from({ length: count }, (_, i) => ({
     start: dayLabel(first + i * step),
@@ -88,8 +94,24 @@ function bucketSeries(events, { since, until, tzOffsetMin = 0, keys }) {
   return { granularity, buckets }
 }
 
+/**
+ * Like bucketSeries, but keeps a number per event so a bucket can be summarised (median, p90) by the caller.
+ * @param {{ date: Date|string, value: number }[]} events
+ * @returns {{ granularity: 'day'|'week', buckets: { start: string, values: number[] }[] }}
+ */
+function bucketValues(events, { since, until, tzOffsetMin = 0 }) {
+  const { first, step, count, granularity } = bucketLayout(since, until, tzOffsetMin)
+  const buckets = Array.from({ length: count }, (_, i) => ({ start: dayLabel(first + i * step), values: [] }))
+  for (const e of events) {
+    const idx = Math.floor((localDay(e.date, tzOffsetMin) - first) / step)
+    if (idx < 0 || idx >= count) continue
+    buckets[idx].values.push(e.value)
+  }
+  return { granularity, buckets }
+}
+
 module.exports = {
   COMMUNITY_MAX_PERIOD_DAYS, DAY_MS,
   periodFromQuery, tzOffsetFromQuery, exceedsCommunityPeriod,
-  ms, percentile, durationStats, bucketSeries,
+  ms, percentile, durationStats, bucketSeries, bucketValues,
 }

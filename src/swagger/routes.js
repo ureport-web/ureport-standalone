@@ -1406,7 +1406,7 @@ router.get('/test/by-uid/{uid}', (req, res) => {
   /*
     #swagger.tags = ['Test']
     #swagger.summary = 'Get a test by UID'
-    #swagger.description = 'Requires authentication. Returns the first test with this uid (selected fields only).'
+    #swagger.description = 'Requires authentication. Returns the newest test with this uid (selected fields only).'
     #swagger.parameters['uid'] = { in: 'path', required: true, schema: { type: 'string' } }
     #swagger.responses[200] = {
       description: 'Test summary',
@@ -2923,7 +2923,8 @@ router.post('/quarantine/filter', (req, res) => {
               product: { type: 'string' },
               type: { type: 'string' },
               is_active: { type: 'boolean' },
-              uid_search: { type: 'string', description: 'Case-insensitive regex on uid' },
+              uid: { type: 'string', description: 'Exact uid; wins over uid_search' },
+              uid_search: { type: 'string', description: 'Case-insensitive uid search: the text as typed, and as a regex when it is a valid one' },
               min_cycle: {
                 type: 'integer',
                 description: 'Only records with cycle >= min_cycle (applied when > 1)'
@@ -3127,6 +3128,7 @@ router.get('/insights/quarantine', (req, res) => {
     #swagger.parameters['product'] = { in: 'query', description: 'Narrows everything except byLane.', schema: { type: 'string' } }
     #swagger.parameters['type'] = { in: 'query', description: 'Narrows everything except byLane.', schema: { type: 'string' } }
     #swagger.parameters['tz_offset'] = { in: 'query', description: 'Viewer time zone as minutes, the value of JavaScript Date#getTimezoneOffset (UTC minus local). The days of the series follow it. Ignored when not a number within 15 hours; defaults to 0 (UTC).', schema: { type: 'integer', default: 0 } }
+    #swagger.parameters['group_by'] = { in: 'query', description: 'team or component: adds byGroup to the response. Any other value is ignored. Teams and components come from the test relations.', schema: { type: 'string', enum: ['team', 'component'] } }
     #swagger.responses[200] = {
       description: 'Quarantine insights for the period.',
       content: {
@@ -3135,6 +3137,7 @@ router.get('/insights/quarantine', (req, res) => {
             type: 'object',
             properties: {
               period: { type: 'object', properties: { since: { type: 'string', format: 'date-time' }, until: { type: 'string', format: 'date-time' } } },
+              byGroup: { type: 'object', description: 'Only with group_by. The 15 biggest teams or components. current is activeNow (quarantine), onRecord (triage) or openNow (assignment); inPeriod is entered, triaged or assigned. A test without a value is under (none); a test with several values counts under each.', properties: { by: { type: 'string', enum: ['team', 'component'] }, rows: { type: 'array', items: { type: 'object', properties: { group: { type: 'string' }, current: { type: 'integer' }, inPeriod: { type: 'integer' } } } } } },
               activeNow: { type: 'integer', description: 'Tests in quarantine now, whatever the period.' },
               entered: { type: 'integer', description: 'Stays that started in the period.' },
               left: { type: 'integer', description: 'Stays that ended in the period.' },
@@ -3200,6 +3203,7 @@ router.get('/insights/triage', (req, res) => {
     #swagger.parameters['product'] = { in: 'query', description: 'Narrows everything except byLane.', schema: { type: 'string' } }
     #swagger.parameters['type'] = { in: 'query', description: 'Narrows everything except byLane.', schema: { type: 'string' } }
     #swagger.parameters['tz_offset'] = { in: 'query', description: 'Viewer time zone as minutes, the value of JavaScript Date#getTimezoneOffset (UTC minus local). The days of the series follow it. Ignored when not a number within 15 hours; defaults to 0 (UTC).', schema: { type: 'integer', default: 0 } }
+    #swagger.parameters['group_by'] = { in: 'query', description: 'team or component: adds byGroup to the response. Any other value is ignored. Teams and components come from the test relations.', schema: { type: 'string', enum: ['team', 'component'] } }
     #swagger.responses[200] = {
       description: 'Triage insights for the period.',
       content: {
@@ -3208,6 +3212,7 @@ router.get('/insights/triage', (req, res) => {
             type: 'object',
             properties: {
               period: { type: 'object', properties: { since: { type: 'string', format: 'date-time' }, until: { type: 'string', format: 'date-time' } } },
+              byGroup: { type: 'object', description: 'Only with group_by. The 15 biggest teams or components. current is activeNow (quarantine), onRecord (triage) or openNow (assignment); inPeriod is entered, triaged or assigned. A test without a value is under (none); a test with several values counts under each.', properties: { by: { type: 'string', enum: ['team', 'component'] }, rows: { type: 'array', items: { type: 'object', properties: { group: { type: 'string' }, current: { type: 'integer' }, inPeriod: { type: 'integer' } } } } } },
               onRecord: { type: 'integer', description: 'Triages on record now, whenever they were created.' },
               triaged: { type: 'integer', description: 'Triages created in the period.' },
               auto: { type: 'integer', description: 'Of those, the auto-triaged ones.' },
@@ -3259,6 +3264,7 @@ router.get('/insights/assignment', (req, res) => {
     #swagger.parameters['product'] = { in: 'query', description: 'Narrows everything except byLane.', schema: { type: 'string' } }
     #swagger.parameters['type'] = { in: 'query', description: 'Narrows everything except byLane.', schema: { type: 'string' } }
     #swagger.parameters['tz_offset'] = { in: 'query', description: 'Viewer time zone as minutes, the value of JavaScript Date#getTimezoneOffset (UTC minus local). The days of the series follow it. Ignored when not a number within 15 hours; defaults to 0 (UTC).', schema: { type: 'integer', default: 0 } }
+    #swagger.parameters['group_by'] = { in: 'query', description: 'team or component: adds byGroup to the response. Any other value is ignored. Teams and components come from the test relations.', schema: { type: 'string', enum: ['team', 'component'] } }
     #swagger.responses[200] = {
       description: 'Assignment insights for the period.',
       content: {
@@ -3267,6 +3273,7 @@ router.get('/insights/assignment', (req, res) => {
             type: 'object',
             properties: {
               period: { type: 'object', properties: { since: { type: 'string', format: 'date-time' }, until: { type: 'string', format: 'date-time' } } },
+              byGroup: { type: 'object', description: 'Only with group_by. The 15 biggest teams or components. current is activeNow (quarantine), onRecord (triage) or openNow (assignment); inPeriod is entered, triaged or assigned. A test without a value is under (none); a test with several values counts under each.', properties: { by: { type: 'string', enum: ['team', 'component'] }, rows: { type: 'array', items: { type: 'object', properties: { group: { type: 'string' }, current: { type: 'integer' }, inPeriod: { type: 'integer' } } } } } },
               openNow: { type: 'integer', description: 'Open assignments now, whenever they were made.' },
               assigned: { type: 'integer', description: 'Assignments made in the period.' },
               resolved: { type: 'integer', description: 'Of those, the ones resolved when the test was triaged (state RESOLVED).' },
@@ -3305,6 +3312,138 @@ router.get('/insights/assignment', (req, res) => {
     #swagger.responses[401] = { description: 'Not authenticated.' }
     #swagger.responses[403] = {
       description: 'A community licence asked for a period longer than 31 days.',
+      content: { 'application/json': { schema: { type: 'object', properties: { error: { type: 'string' } } } } }
+    }
+  */
+});
+
+router.get('/insights/speed', (req, res) => {
+  /*
+    #swagger.tags = ['Insights']
+    #swagger.summary = 'Speed insights'
+    #swagger.description = 'Requires authentication. How long tests take over a period: the duration of a run is end_time minus start_time, taken from PASS, FAIL and RERUN_PASS runs that are not reruns, in builds that are not archived; runs without both times or with a duration of 0 or less are ignored. Tests are told apart by product, type and uid. A run belongs to the day and period in which the run itself started, not the build, in the viewer time zone. A test is slower (regressions) when its median is at least 1.5 times, and at least one second more than, its median in the period of equal length before it, with 3 or more runs in each. A community licence may ask for 31 days at most; a longer period answers 403.'
+    #swagger.parameters['since'] = { in: 'query', description: 'Start of the period. Defaults to 7 days before until; ignored when not a valid date.', schema: { type: 'string', format: 'date-time' } }
+    #swagger.parameters['until'] = { in: 'query', description: 'End of the period. Defaults to now; ignored when not a valid date.', schema: { type: 'string', format: 'date-time' } }
+    #swagger.parameters['product'] = { in: 'query', description: 'Narrows everything except byLane.', schema: { type: 'string' } }
+    #swagger.parameters['type'] = { in: 'query', description: 'Narrows everything except byLane.', schema: { type: 'string' } }
+    #swagger.parameters['tz_offset'] = { in: 'query', description: 'Viewer time zone as minutes, the value of JavaScript Date#getTimezoneOffset (UTC minus local). The days of the series follow it. Ignored when not a number within 15 hours; defaults to 0 (UTC).', schema: { type: 'integer', default: 0 } }
+    #swagger.parameters['exact'] = { in: 'query', description: 'true reads every build of the period. By default only a sample is read: up to 3 builds per lane per day, spread evenly, so the figures describe that sample. Exact reads can take about a minute on a large installation.', schema: { type: 'boolean', default: false } }
+    #swagger.responses[200] = {
+      description: 'Speed insights for the period.',
+      content: {
+        'application/json': {
+          schema: {
+            type: 'object',
+            properties: {
+              period: { type: 'object', properties: { since: { type: 'string', format: 'date-time' }, until: { type: 'string', format: 'date-time' } } },
+              runsMeasured: { type: 'integer' },
+              truncated: { type: 'boolean', description: 'True when the period has more builds than the 20000 read, so the numbers cover only part of it.' },
+              sampled: { type: 'boolean', description: 'True unless exact was asked for: only up to 3 builds per lane per day were read, so the figures describe that sample.' },
+              buildsInPeriod: { type: 'integer', description: 'Builds found in the period (for speed, the period before it too).' },
+              buildsRead: { type: 'integer', description: 'Builds whose tests were read.' },
+              testsMeasured: { type: 'integer' },
+              medianMs: { type: 'integer', nullable: true },
+              p90Ms: { type: 'integer', nullable: true },
+              slowerCount: { type: 'integer', description: 'Tests in regressions, the full count (the list is capped at 20).' },
+              bySpeed: { type: 'object', description: 'Tests by median duration. UI lanes (build type naming UI, WEB or BROWSER): fast under 30s, medium up to 60s, slow above. Every other lane, API included: 1s and 3s. Same limits as the test speed in the UI, with slow and very slow as one. Durations are grouped in 5% steps in the database, so every duration, median, p90 and ratio is approximate (within about 5%).', properties: { fast: { type: 'integer' }, medium: { type: 'integer' }, slow: { type: 'integer' } } },
+              series: { type: 'object', description: 'Runs per day, or per week when the period is longer than 35 days; empty buckets are present with null medians.', properties: {
+                  granularity: { type: 'string', enum: ['day', 'week'] },
+                  buckets: { type: 'array', items: { type: 'object', properties: { start: { type: 'string' }, runs: { type: 'integer' }, medianMs: { type: 'integer', nullable: true }, p90Ms: { type: 'integer', nullable: true } } } }
+                } },
+              byLane: { type: 'array', description: 'One row per product and type. Ignores the product and type filters.', items: { type: 'object', properties: { product: { type: 'string' }, type: { type: 'string' }, testsMeasured: { type: 'integer' }, medianMs: { type: 'integer', nullable: true }, p90Ms: { type: 'integer', nullable: true }, slowCount: { type: 'integer' }, slowerCount: { type: 'integer' } } } },
+              regressions: { type: 'array', description: 'Tests that got slower, biggest ratio first, at most 20.', items: { type: 'object', properties: { uid: { type: 'string' }, name: { type: 'string' }, product: { type: 'string' }, type: { type: 'string' }, baselineMs: { type: 'integer' }, currentMs: { type: 'integer' }, ratio: { type: 'number' }, runs: { type: 'integer' } } } },
+              slowest: { type: 'array', description: 'Tests with the highest median, at most 20.', items: { type: 'object', properties: { uid: { type: 'string' }, name: { type: 'string' }, product: { type: 'string' }, type: { type: 'string' }, medianMs: { type: 'integer' }, p90Ms: { type: 'integer' }, runs: { type: 'integer' } } } }
+            }
+          }
+        }
+      }
+    }
+    #swagger.responses[401] = { description: 'Not authenticated.' }
+    #swagger.responses[403] = {
+      description: 'A community licence asked for a period longer than 31 days.',
+      content: { 'application/json': { schema: { type: 'object', properties: { error: { type: 'string' } } } } }
+    }
+  */
+});
+
+router.get('/insights/flaky', (req, res) => {
+  /*
+    #swagger.tags = ['Insights']
+    #swagger.summary = 'Flaky test candidates'
+    #swagger.description = 'Requires authentication. Tests that switch between pass and fail in the period. A flip is a change PASS to FAIL or back between two consecutive runs of the same test (uid in a product and type), ordered by build start time, over the builds read (a sample unless exact); only PASS, FAIL and RERUN_PASS runs that are not reruns count. A candidate has 5 or more runs, 2 or more flips, a failure, and a fail rate under 0.9. Tests in quarantine now are flagged, not dropped. A community licence may ask for 31 days at most; a longer period answers 403.'
+    #swagger.parameters['since'] = { in: 'query', description: 'Start of the period. Defaults to 7 days before until; ignored when not a valid date.', schema: { type: 'string', format: 'date-time' } }
+    #swagger.parameters['until'] = { in: 'query', description: 'End of the period. Defaults to now; ignored when not a valid date.', schema: { type: 'string', format: 'date-time' } }
+    #swagger.parameters['product'] = { in: 'query', description: 'Narrows everything except byLane.', schema: { type: 'string' } }
+    #swagger.parameters['type'] = { in: 'query', description: 'Narrows everything except byLane.', schema: { type: 'string' } }
+    #swagger.parameters['tz_offset'] = { in: 'query', description: 'Viewer time zone as minutes, the value of JavaScript Date#getTimezoneOffset (UTC minus local). The days of the series follow it. Ignored when not a number within 15 hours; defaults to 0 (UTC).', schema: { type: 'integer', default: 0 } }
+    #swagger.parameters['exact'] = { in: 'query', description: 'true reads every build of the period. By default only a sample is read: up to 3 builds per lane per day, spread evenly, so the figures describe that sample. Exact reads can take about a minute on a large installation.', schema: { type: 'boolean', default: false } }
+    #swagger.responses[200] = {
+      description: 'Flaky candidates for the period.',
+      content: {
+        'application/json': {
+          schema: {
+            type: 'object',
+            properties: {
+              period: { type: 'object', properties: { since: { type: 'string', format: 'date-time' }, until: { type: 'string', format: 'date-time' } } },
+              testsConsidered: { type: 'integer', description: 'Tests with 5 or more runs in the period.' },
+              truncated: { type: 'boolean', description: 'True when the period has more builds than the 20000 read, so the numbers cover only part of it.' },
+              sampled: { type: 'boolean', description: 'True unless exact was asked for: only up to 3 builds per lane per day were read, so the figures describe that sample.' },
+              buildsInPeriod: { type: 'integer', description: 'Builds found in the period (for speed, the period before it too).' },
+              buildsRead: { type: 'integer', description: 'Builds whose tests were read.' },
+              flakyCount: { type: 'integer', description: 'All candidates (the list is capped at 50).' },
+              candidates: { type: 'array', description: 'Most flips first, then flip rate, at most 50.', items: { type: 'object', properties: {
+                  uid: { type: 'string' }, name: { type: 'string' }, product: { type: 'string' }, type: { type: 'string' },
+                  runs: { type: 'integer' }, failures: { type: 'integer' }, flips: { type: 'integer' },
+                  flipRate: { type: 'number', description: 'flips / (runs - 1)' }, failRate: { type: 'number' },
+                  lastFailedAt: { type: 'string', format: 'date-time', nullable: true },
+                  quarantined: { type: 'boolean', description: 'In quarantine now.' }
+                } } }
+            }
+          }
+        }
+      }
+    }
+    #swagger.responses[401] = { description: 'Not authenticated.' }
+    #swagger.responses[403] = {
+      description: 'A community licence asked for a period longer than 31 days.',
+      content: { 'application/json': { schema: { type: 'object', properties: { error: { type: 'string' } } } } }
+    }
+  */
+});
+
+router.get('/insights/ai-accuracy', (req, res) => {
+  /*
+    #swagger.tags = ['Insights']
+    #swagger.summary = 'AI accuracy insights'
+    #swagger.description = 'Requires authentication and a licence that includes the auto-triage feature. How the AI root cause category (root_cause_category of an analysis) compares with the cause a person recorded (human_caused_by, free text), for the analyses made in the period. There is deliberately no single match percentage: the human cause is free text. An analysis with no category is counted under (none). Categories and human causes beyond the top 10 are folded into (other). A community licence may ask for 31 days at most; a longer period answers 403.'
+    #swagger.parameters['since'] = { in: 'query', description: 'Start of the period. Defaults to 7 days before until; ignored when not a valid date.', schema: { type: 'string', format: 'date-time' } }
+    #swagger.parameters['until'] = { in: 'query', description: 'End of the period. Defaults to now; ignored when not a valid date.', schema: { type: 'string', format: 'date-time' } }
+    #swagger.parameters['product'] = { in: 'query', description: 'Narrows everything except byLane.', schema: { type: 'string' } }
+    #swagger.parameters['type'] = { in: 'query', description: 'Narrows everything except byLane.', schema: { type: 'string' } }
+    #swagger.parameters['tz_offset'] = { in: 'query', description: 'Viewer time zone as minutes, the value of JavaScript Date#getTimezoneOffset (UTC minus local). The days of the series follow it. Ignored when not a number within 15 hours; defaults to 0 (UTC).', schema: { type: 'integer', default: 0 } }
+    #swagger.responses[200] = {
+      description: 'AI accuracy insights for the period.',
+      content: {
+        'application/json': {
+          schema: {
+            type: 'object',
+            properties: {
+              period: { type: 'object', properties: { since: { type: 'string', format: 'date-time' }, until: { type: 'string', format: 'date-time' } } },
+              analyses: { type: 'integer' },
+              withHumanCause: { type: 'integer', description: 'Analyses where a person gave a cause.' },
+              categories: { type: 'array', items: { type: 'string' }, description: 'AI categories, top 10 by count, then (other) when some were folded.' },
+              humanCauses: { type: 'array', items: { type: 'string' }, description: 'Human causes grouped without case or surrounding spaces (the first spelling is shown), top 10, then (other).' },
+              grid: { type: 'array', description: 'Cells with a count above 0, only analyses with a human cause.', items: { type: 'object', properties: { category: { type: 'string' }, human: { type: 'string' }, count: { type: 'integer' } } } },
+              byCategory: { type: 'array', items: { type: 'object', properties: { category: { type: 'string' }, analyses: { type: 'integer' }, withHumanCause: { type: 'integer' } } } },
+              byLane: { type: 'array', description: 'Ignores the product and type filters.', items: { type: 'object', properties: { product: { type: 'string' }, type: { type: 'string' }, analyses: { type: 'integer' }, withHumanCause: { type: 'integer' } } } }
+            }
+          }
+        }
+      }
+    }
+    #swagger.responses[401] = { description: 'Not authenticated.' }
+    #swagger.responses[403] = {
+      description: 'The licence has no auto-triage feature, or a community licence asked for a period longer than 31 days.',
       content: { 'application/json': { schema: { type: 'object', properties: { error: { type: 'string' } } } } }
     }
   */
@@ -4468,7 +4607,7 @@ router.post('/shared/build/search', (req, res) => {
     #swagger.security = [{ bearerAuth: [] }]
     #swagger.requestBody = {
       required: true,
-      content: { 'application/json': { schema: { type: 'object', properties: { product: { type: 'string', description: 'Exact (case-insensitive) match, or regex when it starts with ^, ends with $ or contains |' }, type: { type: 'string', description: 'Same rules as product' }, specificQueries: { type: 'array', items: { type: 'object' }, description: 'Overrides product/type: used as a Mongo $or' }, since: { type: 'integer', description: 'Look back N days. Default 90' }, range: { type: 'integer', default: 20, description: 'Number of previous runs kept per lane' }, is_archive: { type: 'boolean', default: false }, version: { type: 'string', description: 'Regex' }, team: { type: 'string' }, browser: { type: 'string', description: 'Regex' }, device: { type: 'string', description: 'Regex' }, platform: { type: 'string' }, platform_version: { type: 'string', description: 'Regex' }, stage: { type: 'string' } } } } }
+      content: { 'application/json': { schema: { type: 'object', properties: { product: { type: 'string', description: 'Exact (case-insensitive) match, or regex when it starts with ^, ends with $ or contains |' }, type: { type: 'string', description: 'Same rules as product' }, specificQueries: { type: 'array', items: { type: 'object' }, description: 'Overrides product/type: used as a Mongo $or, combined with is_archive' }, since: { type: 'integer', description: 'Look back N days. Default 90' }, range: { type: 'integer', default: 20, description: 'Number of previous runs kept per lane' }, is_archive: { type: 'boolean', default: false }, version: { type: 'string', description: 'Regex' }, team: { type: 'string' }, browser: { type: 'string', description: 'Regex' }, device: { type: 'string', description: 'Regex' }, platform: { type: 'string' }, platform_version: { type: 'string', description: 'Regex' }, stage: { type: 'string' } } } } }
     }
     #swagger.responses[200] = { description: 'One entry per lane with its latest build and previous runs', content: { 'application/json': { schema: { type: 'array', items: { type: 'object', properties: { _id: { type: 'string' }, product: { type: 'string' }, type: { type: 'string' }, version: { type: 'string' }, team: { type: 'string' }, browser: { type: 'string' }, device: { type: 'string' }, platform: { type: 'string' }, platform_version: { type: 'string' }, stage: { type: 'string' }, build: { type: 'integer' }, start_time: { type: 'string', format: 'date-time' }, end_time: { type: 'string', format: 'date-time' }, aggregate_last_id: { type: 'string' }, aggregate_last_start_time: { type: 'string', format: 'date-time' }, status: { type: 'object' }, aggregate_previous_runs: { type: 'array', items: { type: 'object', properties: { _id: { type: 'string' }, build: { type: 'integer' }, start_time: { type: 'string', format: 'date-time' }, status: { type: 'object' } } } }, environments: { type: 'object' }, settings: { type: 'object' } } } } } } }
     #swagger.responses[400] = { description: 'Product/type missing or invalid regex', content: { 'application/json': { schema: { type: 'object', properties: { error: { type: 'string' } } } } } }
@@ -5082,7 +5221,7 @@ router.post('/mcp', (req, res) => {
   /*
     #swagger.tags = ['MCP']
     #swagger.summary = 'Model Context Protocol endpoint (Streamable HTTP)'
-    #swagger.description = 'Mounted at /mcp, NOT under /api (full URL is {host}/mcp). Stateless MCP Streamable HTTP transport (JSON-RPC 2.0 messages); a new server is created per request. Requires an API token via Authorization: Bearer or an authenticated session. The Accept header is forced to application/json, text/event-stream. Exposes ureport read tools (builds, tests, statistics, presets, relation fields, new failures).'
+    #swagger.description = 'Mounted at /mcp, NOT under /api (full URL is {host}/mcp). Stateless MCP Streamable HTTP transport (JSON-RPC 2.0 messages); a new server is created per request. Requires an API token via Authorization: Bearer or an authenticated session. The Accept header is forced to application/json, text/event-stream. Exposes read-only ureport tools: presets, products, builds and build detail, statistics, failure summary for a time window, tests (with relations and quarantine / assignment / investigated state), test detail and history, new failures, quarantined tests, assignments, investigated tests, relation fields (including the group filters from Settings, e.g. Owner, which also appear as groups on each test and as group_filter / group arguments) and auto-heal (get_heal_signals has a compact mode). get_new_failures can skip incomplete cycles (skip_incomplete), returns a launch url per lane, marks failures already handled (handled_count, only_unhandled), summarises all new failures (handled_breakdown, error_groups), can look back (history_cycles), pages the error groups (error_groups_limit, error_groups_offset), counts new failures per lane (new_failures_by_lane), gives a test_url per failure and has a compact mode. get_failure_summary has compact and test_url, the get_insights_* tools (quarantine, triage, assignment with group_by team or component, overlap, speed, flaky, ai_accuracy) return the same numbers as the Insights page, get_heal_signals fills a missing lane from the signal's build, and get_heal_signals / get_heal_summary take lane filters (team, browser, device, platform, stage, version). get_failure_summary marks tests that already failed in the oldest build of the window (failing_since_window_start). get_statistics gives a per-lane pass rate change vs the older cycle, get_failure_summary has max_message_chars and get_investigated_tests / failures carry a tracking_url. List and statistics tools accept a time window (since_hours, since, before).'
     #swagger.requestBody = {
       required: true,
       content: {

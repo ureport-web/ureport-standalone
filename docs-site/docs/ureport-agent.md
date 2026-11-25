@@ -78,9 +78,10 @@ repo_path: /tmp/ureport-agent-workspace
 | `repo_path` | No | `./workspace` | Root directory where the agent clones repositories. One subdirectory per product lane. |
 | `claude_cli_timeout_minutes` | No | `30` | Maximum minutes to wait for a single `claude --print` invocation to complete. |
 | `gemini_cli_timeout_minutes` | No | `30` | Maximum minutes to wait for a single `gemini -p` invocation to complete. |
+| `env_file` | No | — | Path to a `KEY=VALUE` file with the credentials your playbooks need, relative to `ureport-agent.yml`. See [Credentials for playbooks](#credentials-for-playbooks). |
 | `git_hosts` | No | — | Maps self-hosted git hostnames to a provider so the Create PR stage can open PRs there. See [Self-hosted Git](#self-hosted-git). |
 | `signing_secret` | No | — | Shared secret used to verify that jobs really come from your UReport server. See [Security Options](#security-options). |
-| `allowed_run_prefixes` | No | — | List of command prefixes the agent may run for Verify and Rerun. Anything else is blocked. |
+| `allowed_run_prefixes` | No | — | List of command prefixes the agent may run for Rerun. Anything else is blocked. |
 | `accept_job_types` | No | `heal`, `rerun` | Job types this agent accepts. Set to one value to restrict the agent. |
 | `audit_log` | No | — | File path. When set, the agent appends one JSON line per job received, rejected, blocked and finished. |
 
@@ -115,7 +116,7 @@ All four are optional and independent, and the agent works with none of them set
 | Setting | When not set |
 |---|---|
 | `signing_secret` | Every job is accepted, with no signature check. |
-| `allowed_run_prefixes` | Any Verify or Rerun command is allowed (command substitution is still blocked). |
+| `allowed_run_prefixes` | Any Rerun command is allowed (command substitution is still blocked). |
 | `accept_job_types` | Both `heal` and `rerun` jobs are accepted. |
 | `audit_log` | **No audit log is written.** There is no default file. |
 
@@ -137,10 +138,10 @@ allowed_run_prefixes:
   - npm test
 ```
 
-- Applies to the commands the agent runs for the **Verify** stage and for **Rerun**. If a command does not start with one of the prefixes, it is blocked and the job reports the reason.
+- Applies to the commands the agent runs for **Rerun**. If a command does not start with one of the prefixes, it is blocked and the job reports the reason.
 - The check is a plain "starts with" match. It does not stop a command from chaining more commands after an allowed prefix (for example `npm test && other-command`), so treat it as a guard against mistakes and unexpected commands, not as a sandbox.
 - It does not apply to the playbook's **Install Command** or to the AI provider's own actions in the workspace.
-- Leave it out and any Verify or Rerun command is allowed.
+- Leave it out and any Rerun command is allowed.
 
 Commands containing a backtick or `$(...)` (command substitution) or a null character are **always** blocked, with or without this setting.
 
@@ -165,10 +166,44 @@ The agent appends one JSON object per line. A relative path is resolved against 
 |---|---|---|
 | `job_received` | A job passed the checks and was accepted | `type`, `signal_id`, `mode` (heal jobs) |
 | `job_rejected` | Invalid signature, or job type not in `accept_job_types` | `reason`, `signal_id` |
-| `command_blocked` | A Verify or Rerun command failed the allowlist | `stage`, `reason`, `cmd` |
+| `command_blocked` | A Rerun command failed the allowlist | `stage`, `reason`, `cmd` |
 | `job_result` | The job finished | `type`, `signal_id`, `status` |
 
 Every line also has a `ts` ISO timestamp. If the log can't be written, the agent prints a warning and keeps running. The file is never rotated or trimmed by the agent.
+
+### Credentials for playbooks
+
+When a test needs a login, API key or token, you do not put it in the playbook. The two halves are:
+
+1. **In the UI**, on the playbook, list the variable **names** under **Required environment variables** (for example `STAGE_USER` and `STAGE_PASSWORD`). Only the names are saved in UReport.
+2. **On the agent machine**, provide the **values**, in either of two ways:
+   - **Export them** in the shell that starts the agent (or `Environment=` in a service unit).
+   - **Keep them in an env file** and point to it from `ureport-agent.yml`.
+
+The downloaded agent includes an empty `ureport-agent.env` next to `ureport-agent.yml.example`, and the example already has `env_file: ./ureport-agent.env` turned on. Open `ureport-agent.env`, add your values, and restart the agent:
+
+```bash
+# ureport-agent.env: one KEY=VALUE per line, # for comments
+STAGE_USER=qa-bot
+STAGE_PASSWORD="a password with spaces"
+```
+
+If you create the file yourself, put it next to `ureport-agent.yml`, run `chmod 600 ureport-agent.env`, and add `env_file: ./ureport-agent.env` to `ureport-agent.yml`.
+
+Restart the agent. At startup it logs the file path and the variable **names** it found (never the values).
+
+How the file is read:
+
+| Rule | Detail |
+|---|---|
+| Format | One `KEY=VALUE` per line. Blank lines and lines starting with `#` are ignored. A pair of surrounding `"` or `'` is removed. No `export` prefix, no `$VAR` expansion. |
+| Path | Relative to the folder of `ureport-agent.yml`. If it is set but the file is missing or unreadable, the agent refuses to start. |
+| Permissions | If other users can read the file, the agent warns at startup. Run `chmod 600`, and keep the file out of git. |
+| Which variables a job gets | Only the variables its playbook lists. Other lines in the file are never passed on. |
+| Shell wins | A variable already set in the shell that starts the agent takes precedence over the file. |
+| Missing value | A listed name with no value in the shell or the file fails the job at once, with `Missing environment variable(s) on the agent: ...`. |
+
+The values are given to the AI process and to the install command, and are masked in the output the agent reports. They never reach the UReport server, the prompt, or the pull request. The AI is told the variable names and to read them from its environment, and never to print or write the values.
 
 ### Environment Variables
 
@@ -280,7 +315,7 @@ The agent creates subdirectories inside `repo_path`:
   rerun__<key>/        ← Rerun (checkout mode): separate workspace per rerun config
 ```
 
-- **Auto-Heal guided/delegation:** one directory per product+type lane (`product__type`). Cloned on first run; fetched and reset on subsequent runs; a new fix branch is created each time.
+- **Auto-Heal (Checkout on):** one directory per product+type lane (`product__type`). Cloned on first run; fetched and reset on subsequent runs; a new fix branch is created each time. With Checkout off, the agent works in `repo_path` itself.
 - **Rerun (checkout mode):** directory named `rerun__<key>` based on the test UID. Cloned on first run; fetched and reset to base branch on subsequent runs. No new branch — runs directly on base.
 - **Rerun (local mode):** no workspace created — the agent `cd`s into the configured local path as-is.
 
@@ -349,8 +384,11 @@ Rerun jobs are sent only to your personal agent. Go to **My Agent** (`/agent`), 
 **`heal_job REJECTED — invalid signature`**
 `signing_secret` in `ureport-agent.yml` does not match `HEAL_SIGNING_SECRET` on the UReport server, or only one of them is set. Make both the same value, or remove `signing_secret` from the agent.
 
-**Verify or Rerun reports `command does not match any allowed prefix`**
+**Rerun reports `command does not match any allowed prefix`**
 The command does not start with any entry in `allowed_run_prefixes`. Add the prefix to the list or change the command in the playbook.
+
+**`Missing environment variable(s) on the agent: ...`**
+The playbook lists a variable that has no value on the agent. Export it in the shell that starts the agent, or add it to the file named by `env_file` in `ureport-agent.yml`, then restart the agent. See [Credentials for playbooks](#credentials-for-playbooks).
 
 **`GEMINI_API_KEY env var not set`**
 Set `GEMINI_API_KEY` in the shell environment before starting the agent (only needed for `gemini-cli` playbooks).
@@ -371,7 +409,7 @@ The Create PR stage found no repository URL. Set **Git Remote URL** in the playb
 Check the agent log for `Could not read default reviewers`. The token needs repository read permission as well as pull request write, and default reviewers must be configured on the repository or its project.
 
 **`Agent did not call finish() within turn limit`**
-Agent Delegation hit the 20-turn limit without completing. Use a more specific prompt, or switch to Guided mode for predictable pipelines.
+The AI hit the 20-turn limit without completing. Use more specific instructions.
 
 ---
 

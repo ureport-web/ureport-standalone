@@ -329,8 +329,10 @@ The **Report** button in the header generates a PDF or text summary of the curre
 |---|---|---|
 | **Latest Build Report** | PDF (A4 landscape) | Snapshot of the current build — gatekeeping summary, no-action list, per-lane failing and triaged tests |
 | **Build History Report** | PDF (A4 landscape) | Trend analysis across all loaded builds — average pass rate, best/worst build, improving/declining/stable trend, top recurring failures |
-| **Slack Summary** | Text (copy to clipboard) | Markdown-formatted summary for posting in Slack — per-lane pass rate, counts, no-action list |
-| **Teams Summary** | Text (copy to clipboard) | Markdown table for Microsoft Teams — same data as Slack summary |
+| **Copy for Slack** | Text (copy to clipboard) | Stand-up summary in Slack formatting: overall pass rate, one line per lane with failures (pass rate, change, failing / new / needs attention, link to the launch), what needs a human today, new failures and who owns the rest |
+| **Copy for Teams** | Text (copy to clipboard) | The same summary in Microsoft Teams markdown, with the lane names as links |
+
+Both texts, and the **Copy as text** button of the Summary view, come from one builder, so the numbers always match the Summary view. A test that needs a human is a failing test with no owner, no known issue, no quarantine and no active Auto-Heal. Quarantined tests are counted on their own and are not part of the failing numbers. Long lists are cut (8 lanes, 8 groups, 3 test names each) to keep the message short.
 
 ### Latest Build Report Contents
 

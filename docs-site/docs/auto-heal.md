@@ -20,19 +20,18 @@ The **Rerun** feature lets you run any test on your own agent without AI involve
 
 ---
 
-## Three Ways to Use Auto-Heal
+## Two Ways to Use Auto-Heal
 
-| Mode | Who executes the fix | Infrastructure needed | When to use |
+| Way | Who executes the fix | Infrastructure needed | When to use |
 |---|---|---|---|
-| **Guided** (playbook) | ureport-agent runs a fixed pipeline: checkout → AI fix → verify → open PR | Install ureport-agent; configure a guided playbook | Predictable, auditable pipeline with explicit steps |
-| **Agent Delegation** (playbook) | ureport-agent hands off to Claude; Claude explores and fixes autonomously | Install ureport-agent; configure a delegation playbook | You want the AI agent to decide how to fix with minimal configuration |
+| **Agent** (playbook) | ureport-agent runs a pipeline: checkout → AI fix → open PR. Each stage is optional | Install ureport-agent; configure a playbook | UReport does the git work for you, or you turn those stages off and let the AI do everything |
 | **External Consumer** | Your own system — any language, any AI, any workflow | Build a poller that calls the signals API | You already have an AI automation platform and want UReport to surface failures and accept outcomes. Each signal carries a full failure snapshot (error message, stack trace) and lane history so your system has everything it needs without extra API calls. |
 
 ---
 
 ## How Auto-Heal Works
 
-**Agent mode (Guided or Agent Delegation):**
+**Agent:**
 
 ```
 Failing test in a build
@@ -127,12 +126,15 @@ If an agent disconnects while a job is running, the server immediately marks tha
 
 A **playbook** defines what the agent does when a heal job is dispatched. You configure playbooks once and reuse them across any test.
 
-### Modes
+### Stages are optional
 
-| Mode | Description |
+A playbook is a pipeline of up to three stages: **Checkout**, **AI Fix** and **Create PR**. Each stage can be turned off, at least one must stay on.
+
+| You want | Settings |
 |---|---|
-| **Guided** | You configure a fixed pipeline of up to 4 stages. The agent executes each enabled stage in sequence. Predictable, auditable. |
-| **Agent Delegation** | Hand off to an AI agent (Claude). Describe the goal in a prompt; the agent explores the repo and figures out how to fix the test autonomously. |
+| UReport to clone, branch, fix and open the pull request | All three stages on. The PR token stays in the playbook and is never given to the AI. |
+| To use a repo that is already on the agent | Checkout off. See [AI Fix on its own](#ai-fix-on-its-own). |
+| To handle git yourself, or let the AI do it | Create PR off. Say in the instructions what the AI should do with git. If that needs a token, the AI has to be given it, for example as a required environment variable. |
 
 ---
 
@@ -169,7 +171,7 @@ Sends the failing test details to an AI model and applies the returned code chan
 | **Provider** | `claude-cli` — Claude CLI (Anthropic). `gemini-cli` — Gemini CLI (Google). |
 | **Model** | `gemini-cli` only — model flag passed to the Gemini CLI (e.g. `gemini-2.0-flash`). Not used for `claude-cli`. |
 | **Instructions** | Prompt sent to the AI describing what to fix. Supports test variable placeholders (see below). |
-| **Max Attempts** | How many fix+verify cycles to attempt before giving up (1–5, default 2). Each failed attempt resets changed files and retries with the previous failure output as context. |
+| **Max Attempts** | How many fix-and-test cycles to attempt before giving up (1–5, default 2). Each failed attempt resets changed files and retries with the previous failure output as context. |
 
 Both providers run as a CLI process in the agent's workspace directory. They have native file tools to explore the repo, apply changes, run the test, and self-report whether it passed via `testPassed` in their JSON output.
 
@@ -205,24 +207,7 @@ All placeholders are resolved by the plugin before dispatching.
 
 ---
 
-### Stage 3 — Verify
-
-Runs the test command after the AI fix to confirm it passes.
-
-| Setting | Description |
-|---|---|
-| **Test Command** | Shell command to run. Supports `{test.file}`, `{test.name}`, `{test.uid}`, `{test.tags}`, `{test.components}`, `{test.teams}` placeholders. Leave blank to use `npm test`. |
-| **Environment Variables** | `KEY=VALUE` pairs (one per line) injected into the process environment. |
-
-:::info
-When using Claude CLI as the AI provider, this stage is automatically skipped — Claude runs and verifies the test internally during the AI Fix stage.
-:::
-
-If the test still fails after the fix, the signal status becomes `test_failed`. If **Create PR even if test still fails** is enabled in the Create PR stage, a WIP PR is still opened with a `[WIP]` title prefix.
-
----
-
-### Stage 4 — Create PR
+### Stage 3 — Create PR
 
 Commits the changes, pushes the fix branch, and opens a pull request.
 
@@ -232,7 +217,7 @@ Commits the changes, pushes the fix branch, and opens a pull request.
 | **Target Branch** | Branch the PR merges into (default: `main`). |
 | **API Token** | Personal access token for the git host: GitHub (repo scope), GitLab (`api` scope), or a Bitbucket app password / repository access token. Stored in the playbook, not on the agent. |
 | **Username** | Bitbucket only — required when using a Bitbucket app password. Leave blank for repository access tokens. |
-| **Create PR even if test still fails** | Opens a `[WIP]` PR if the Verify stage fails. Useful to capture partial progress. |
+| **Create PR even if test still fails** | Opens a `[WIP]` PR if the test still fails after the last AI attempt. Useful to capture partial progress. |
 
 The provider is **auto-detected** from the Git Remote URL (HTTPS, `ssh://` and `git@host:path` forms all work). Nothing is selected in the playbook:
 
@@ -258,24 +243,19 @@ The PR body includes the AI analysis, a diff summary, the original error, and a 
 
 ---
 
-## Agent Delegation Mode
+## AI Fix on its own
 
-In Agent Delegation mode, the playbook has a single **Goal / Prompt** field and a **Provider** setting. The agent receives the prompt along with the failing test details and autonomously explores and fixes the repo using the selected CLI tool.
-
-| Provider | Behavior |
-|---|---|
-| `claude-cli` (default) | Runs `claude --print --output-format json`. Has native file and shell tools. Reports `testPassed` in JSON output. Requires `ANTHROPIC_API_KEY`. |
-| `gemini-cli` | Runs `gemini -p <prompt> --yolo`. Reports `testPassed` in JSON output. Requires `GEMINI_API_KEY`. |
+With Checkout and Create PR off, the agent starts the CLI with your instructions and the failing test details, and the AI decides how to explore the repo, fix the test and run it.
 
 If the CLI reports `testPassed: true`, staged changes are kept and the signal status becomes `completed`.
 If `testPassed: false`, the signal becomes `test_failed`.
 
 :::info
-Agent Delegation does not automatically commit or push — it stops at `completed` with staged changes. A Create PR stage is not available in this mode. The staged diff is captured and shown in the signal detail.
+With Create PR off the agent does not commit or push. The run stops at `completed` with staged changes, and the staged diff is shown in the signal detail. Ask the AI to commit or push in the instructions if you want that.
 :::
 
-:::warning Pre-cloned workspace required
-Agent Delegation skips the checkout stage. The repository must already be cloned at the expected workspace path (`{repo_path}/{product}__{type}/`) before the first delegation job runs. If the path does not exist, the signal immediately errors with `workspace not found`. Use guided mode with the Checkout stage enabled if you do not want to pre-clone manually.
+:::warning Existing repo required
+With Checkout off, the AI works in the folder set as `repo_path` in the agent's `ureport-agent.yml`, so that repository must already be there. An agent has one `repo_path`, so lanes that need different repositories should keep Checkout on.
 :::
 
 ---
@@ -331,13 +311,13 @@ The server does not time out `open` or `claimed` signals. A consumer that never 
 | The test passes without a code change (flaky) | `completed`, `completion_reason: flaky`. UReport also marks the test as PASS (rerun pass). | `completed` with `completion_reason: flaky` and `rerun_passed: true`. UReport marks the test as PASS. |
 | The failure cannot be reproduced | `completed` | `completed` with `completion_reason: not_reproducible` |
 | Create PR stage is turned off in the playbook | `completed` | Not applicable |
-| Agent Delegation run where the CLI reports the test passing | `completed`. Changes stay staged, nothing is committed or pushed. | Not applicable |
+| Create PR is off and the CLI reports the test passing | `completed`. Changes stay staged, nothing is committed or pushed. | Not applicable |
 | The failure is a real product bug | Not reported by the bundled agent | `bug_confirmed` |
 | A fix was tried and the test still fails | `test_failed` | `test_failed` |
 
 The bundled agent sets `completion_reason: flaky` only for the flaky case above. `not_reproducible` is for external consumers.
 
-In agent mode the test is marked PASS only when the agent saw it pass itself (the CLI self-verified, or the Verify stage passed) **and** the AI changed no files. A `completed` run with staged changes, or where the test was never run, leaves the test status unchanged.
+In agent mode the test is marked PASS only when the agent saw it pass itself (the AI ran the test and it passed) **and** the AI changed no files. A `completed` run with staged changes, or where the test was never run, leaves the test status unchanged.
 
 ---
 
@@ -345,7 +325,7 @@ In agent mode the test is marked PASS only when the agent saw it pass itself (th
 
 Go to **Tests → Auto-Heal → Playbooks** tab.
 
-- **New Playbook** — Create a new guided or agent delegation playbook (admin only).
+- **New Playbook** — Create a new playbook (admin only).
 - **Edit** — Modify an existing playbook (admin only).
 - **Delete** — Permanently remove a playbook (admin only).
 - **Active toggle** — Enable or disable a playbook. Disabled playbooks cannot be selected for new heal jobs.
@@ -633,7 +613,7 @@ Optional fields by status:
 | `pr_url` | Required for `pr_created` — URL of the opened pull/merge request |
 | `branch` | Branch name (for `pr_created`) |
 | `diff_summary` | Short description of code changes applied |
-| `test_output` | Test runner output from the verify run |
+| `test_output` | Test runner output from the run |
 | `attempted_diff` | Diff that was tried (for `test_failed`) |
 | `agent_analysis` | Explanation of why the fix failed or what was found |
 | `bug_report` | Required for `bug_confirmed` — object with `summary` and optionally `detail` |
@@ -675,7 +655,7 @@ Rerun jobs are always sent to **your own personal agent** — not a global agent
 
 ### Rerun Configs
 
-Before triggering a rerun, you must set up at least one **Rerun Config**. Go to **Tests → Auto-Heal → Reruns** tab.
+Before triggering a rerun, you must set up at least one **Rerun Config**. Go to the **My Agent** page and open the **Rerun configs** section.
 
 Each config defines:
 

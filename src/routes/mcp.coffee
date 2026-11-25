@@ -1,4 +1,5 @@
 express = require('express')
+mongoose = require('mongoose')
 router = express.Router()
 { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js')
 { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js')
@@ -9,6 +10,10 @@ TestRelation = require('../models/test_relation')
 SystemSetting = require('../models/system_setting')
 Preset = require('../models/preset')
 McpHeal = require('./mcp_heal')
+McpRead = require('./mcp_read')
+McpInsights = require('./mcp_insights')
+GroupFilter = require('../utils/group_filter')
+FailureDigest = require('../utils/failure_digest')
 
 getFrontendUrl = ->
   new Promise((resolve) ->
@@ -26,6 +31,14 @@ buildLaunchUrl = (baseUrl, build) ->
   if build.platform_version then params += '&platform_version=' + encodeURIComponent(build.platform_version)
   if build.stage            then params += '&stage='            + encodeURIComponent(build.stage)
   (if baseUrl then baseUrl else '') + '/launches?' + params
+
+# Opens the test in the UI (finds its latest build and lane from the uid)
+testUrl = (baseUrl, uid) ->
+  (if baseUrl then baseUrl else '') + '/launches?testUid=' + encodeURIComponent(uid or '')
+
+# Opens the test inside the launch of the run it failed in: that launch url plus a search for the test name
+testInLaneUrl = (launchUrl, name) ->
+  launchUrl + '&search=' + encodeURIComponent(name or '')
 
 createMcpServer = ->
   server = new McpServer({ name: 'ureport', version: '1.0.0' })
@@ -191,22 +204,23 @@ createMcpServer = ->
     )
 
   server.tool('list_builds',
-    'List recent builds using a saved preset. Results are grouped by build cycle — each cycle contains all lanes (team/browser/device combos) that ran together. Always call list_presets first to get available preset names, then call this tool with the chosen preset name. Do NOT guess or infer a preset name — it must come from the list_presets result.',
-    {
+    'List recent builds using a saved preset. Results are grouped by build cycle — each cycle contains all lanes (team/browser/device combos) that ran together. Always call list_presets first to get available preset names, then call this tool with the chosen preset name. Do NOT guess or infer a preset name — it must come from the list_presets result. To answer "what ran today", pass since_hours (e.g. 24) or since/before (ISO 8601 with offset) to keep only cycles that started in that window.',
+    Object.assign({
       preset: z.string()
       cycles: z.number().int().min(1).max(10).optional().default(3)
-    },
-    ({ preset, cycles }) ->
+    }, McpRead.timeSchema),
+    ({ preset, cycles, since, since_hours, before }) ->
+      range = McpRead.timeRange({ since, since_hours, before })
       new Promise((resolve, reject) ->
         resolvePreset(preset, (err, query) ->
           if err then return reject(err)
-          resolve(query)
+          resolve(McpRead.applyTime(query, range))
         )
       ).then((query) -> buildResultsFromQuery(query, cycles, true))
   )
 
   server.tool('search_builds',
-    'List recent builds using explicit filters. Use this only when the user has provided specific, exact filter values (product, type, version, browser, device, platform, team, stage). For general requests like "show me builds", use list_presets + list_builds instead. All string filters are case-insensitive.',
+    'List recent builds using explicit filters. Use this only when the user has provided specific, exact filter values (product, type, version, browser, device, platform, team, stage). For general requests like "show me builds", use list_presets + list_builds instead. All string filters are case-insensitive. Use since_hours, or since/before (ISO 8601 with offset), to keep only builds that started in a time window, e.g. today.',
     {
       product:  z.string().optional()
       type:     z.string().optional()
@@ -217,8 +231,11 @@ createMcpServer = ->
       team:     z.string().optional()
       stage:    z.string().optional()
       limit:    z.number().int().min(1).max(50).optional().default(10)
+      since:       McpRead.timeSchema.since
+      since_hours: McpRead.timeSchema.since_hours
+      before:      McpRead.timeSchema.before
     },
-    ({ product, type, version, browser, device, platform, team, stage, limit }) ->
+    ({ product, type, version, browser, device, platform, team, stage, limit, since, since_hours, before }) ->
       q = {}
       if product  then q.product  = ciExact(product)
       if type     then q.type     = ciExact(type)
@@ -228,6 +245,7 @@ createMcpServer = ->
       if platform then q.platform = ciExact(platform)
       if team     then q.team     = ciExact(team)
       if stage    then q.stage    = ciExact(stage)
+      McpRead.applyTime(q, McpRead.timeRange({ since, since_hours, before }))
       buildResultsFromQuery(q, limit)
   )
 
@@ -245,7 +263,7 @@ createMcpServer = ->
   )
 
   server.tool('get_tests',
-    'Get tests for a build. Use name for substring match on test name. Use file/path to filter by test file or path. Use statuses (array) to filter by one or more statuses, e.g. ["FAIL","RERUN_FAIL"]. For relation-based filters (component, team, tag, or any custom field like PartnerCode or XrayId), provide product+type and use component/team/tag/custom_key+custom_value — call get_relation_fields first to discover available fields. Each filter searches both TestRelation metadata and test.info overrides. Use custom_value alone (without custom_key) for a broad search across all custom fields by value — useful when you don\'t know the field name (e.g. searching for "XRAY-768" across all custom fields).',
+    'Get tests for a build. Use name for substring match on test name. Use file/path to filter by test file or path. Use statuses (array) to filter by one or more statuses, e.g. ["FAIL","RERUN_FAIL"]. For relation-based filters (component, team, tag, or any custom field like Region or TicketId), provide product+type and use component/team/tag/custom_key+custom_value — call get_relation_fields first to discover available fields. Each filter searches both TestRelation metadata and test.info overrides. Use custom_value alone (without custom_key) for a broad search across all custom fields by value — useful when you don\'t know the field name (e.g. searching for "PROJ-123" across all custom fields). Use group_filter + group (both) to keep only the tests of one group of a Settings group filter such as "Owner" (names from get_relation_fields); this narrows the result together with the other filters. Each test carries groups ({ "Owner": ["Team A"] }, empty list = unowned). Result is { total_matching, returned, offset, tests }; page with limit + offset. Set latest_only true to get one row per test with its final status (a rerun replaces the original run), which matches the pass/fail counts; leave it false to see every run. Each test carries relations (file, path, tags, components, teams, customs) and its quarantine / assignment / investigated state; set include_stack_trace true for the stack trace. For one test in depth (history, flakiness, steps) use get_test_detail.',
     {
       build_id:     z.string()
       product:      z.string()
@@ -259,9 +277,17 @@ createMcpServer = ->
       team:         z.string().optional()
       custom_key:   z.string().optional()
       custom_value: z.string().optional()
+      group_filter: z.string().optional().describe('Name of a Settings group filter (group_filters in get_relation_fields), e.g. "Owner". Use with group.')
+      group:        z.string().optional().describe('With group_filter: only tests that belong to this group of the filter (e.g. one owner)')
       limit:        z.number().int().min(1).max(200).optional().default(50)
+      offset:       z.number().int().min(0).optional().default(0).describe('Skip this many matches (paging). Use total_matching in the result to know when to stop.')
+      latest_only:  z.boolean().optional().default(false).describe('true = one row per test uid with its final status in the build (a rerun replaces the original run), which is how pass/fail counts are computed. Use it for "what is failing now"; statuses then filters the final status.')
+      include_stack_trace: z.boolean().optional().default(false).describe('Add stack_trace (cut at 4000 chars) and failure_token to each test')
+      include_context: z.boolean().optional().default(true).describe('Add relations (file, path, tags, components, teams, customs) and quarantine / assignment / investigated state to each test')
     },
-    ({ build_id, product, type, statuses, name, file, path, tag, component, team, custom_key, custom_value, limit }) ->
+    ({ build_id, product, type, statuses, name, file, path, tag, component, team, custom_key, custom_value, group_filter, group, limit, offset, latest_only, include_stack_trace, include_context }) ->
+      if (group_filter and not group) or (group and not group_filter)
+        throw new Error('group_filter and group go together: give both or neither')
       hasRelationFilter = tag or component or team or custom_value or file or path
       hasExactRelationFilter = tag or component or team or (custom_key and custom_value) or file or path
       uidsPromise = if hasExactRelationFilter
@@ -329,9 +355,34 @@ createMcpServer = ->
         )
       else
         Promise.resolve(null)
-      Promise.all([uidsPromise, broadCustomPromise]).then(([uids, broadResult]) ->
+      # group filter: tests whose relation value (of the filter's type) is one of the group's values; ANDed with the other filters
+      groupCondPromise = if group_filter
+        McpRead.loadGroupFilters(ciExact(product), ciExact(type)).then((filters) ->
+          g = GroupFilter.findGroup(filters, group_filter, group)
+          if g.error then throw new Error(g.error)
+          isCustom = g.type not in ['components', 'teams', 'tags']
+          if isCustom and not /^[a-zA-Z0-9_]+$/.test(g.type)
+            throw new Error("Group filter '#{g.filter_name}' is on custom key '#{g.type}', which cannot be queried")
+          values = g.values.map(ciExact)
+          rq = { product: ciExact(product), type: ciExact(type) }
+          rq[if isCustom then 'customs.' + g.type else g.type + '.name'] = { $in: values }
+          new Promise((resolve, reject) ->
+            TestRelation.find(rq).select('uid').lean().exec((err, relations) ->
+              if err then return reject(err)
+              cond = { $or: [{ uid: { $in: relations.map((r) -> r.uid) } }] }
+              infoCond = {}
+              infoCond['info.' + g.type] = { $in: values }
+              cond['$or'].push(infoCond)
+              resolve(cond)
+            )
+          )
+        )
+      else
+        Promise.resolve(null)
+      Promise.all([uidsPromise, broadCustomPromise, groupCondPromise]).then(([uids, broadResult, groupCond]) ->
         new Promise((resolve, reject) ->
           query = { build: build_id }
+          if groupCond then query['$and'] = [groupCond]
           if statuses and statuses.length > 0
             query.status = if statuses.length is 1 then statuses[0] else { $in: statuses }
           if name   then query.name   = ciContains(name)
@@ -353,32 +404,88 @@ createMcpServer = ->
               query['$or'] = orConditions
             else
               query.uid = { $in: [] }
-          Test.find(query)
-            .limit(limit)
-            .select('uid name status is_rerun failure.error_message start_time end_time')
-            .exec((err, tests) ->
-              if err then return reject(err)
-              McpHeal.healForTests(tests, ciExact(product), ciExact(type)).then((heals) ->
-                items = tests.map((t, i) ->
-                  item =
-                    uid: t.uid
-                    name: t.name
-                    status: t.status
-                    is_rerun: t.is_rerun or false
-                    error_message: (t.failure and t.failure.error_message) or null
-                    start_time: t.start_time
-                    end_time: t.end_time
-                  Object.assign(item, heals[i])
-                )
-                resolve({ content: [{ type: 'text', text: JSON.stringify(items, null, 2) }] })
-              , reject)
+          # one row per run, or one row per uid with the final status (reruns win) when latest_only
+          pageP = if latest_only
+            base = { build: new mongoose.Types.ObjectId(build_id) }
+            if name then base.name = query.name
+            if query['$or'] then base['$or'] = query['$or']
+            if query.uid then base.uid = query.uid
+            if query['$and'] then base['$and'] = query['$and']
+            pipeline = [
+              { $match: base }
+              { $sort: { is_rerun: -1, start_time: -1 } }
+              { $group: {
+                _id: '$uid'
+                tid: { $first: '$_id' }
+                name: { $first: '$name' }
+                status: { $first: '$status' }
+                is_rerun: { $first: '$is_rerun' }
+                error_message: { $first: '$failure.error_message' }
+                stack_trace: { $first: '$failure.stack_trace' }
+                token: { $first: '$failure.token' }
+                info: { $first: '$info' }
+                start_time: { $first: '$start_time' }
+                end_time: { $first: '$end_time' }
+              }}
+            ]
+            if statuses and statuses.length > 0 then pipeline.push({ $match: { status: { $in: statuses } } })
+            Promise.all([
+              new Promise((res, rej) -> Test.aggregate(pipeline.concat([{ $count: 'n' }])).exec((err, r) -> if err then rej(err) else res(if r.length then r[0].n else 0)))
+              new Promise((res, rej) -> Test.aggregate(pipeline.concat([{ $sort: { name: 1, _id: 1 } }, { $skip: offset }, { $limit: limit }])).exec((err, rows) ->
+                if err then return rej(err)
+                res(rows.map((r) ->
+                  _id: r.tid, uid: r._id, name: r.name, status: r.status, is_rerun: r.is_rerun, info: r.info
+                  start_time: r.start_time, end_time: r.end_time
+                  failure: { error_message: r.error_message, stack_trace: r.stack_trace, token: r.token }
+                ))
+              ))
+            ])
+          else
+            Promise.all([
+              new Promise((res, rej) -> Test.countDocuments(query).exec((err, n) -> if err then rej(err) else res(n)))
+              new Promise((res, rej) ->
+                Test.find(query)
+                  .sort({ name: 1, start_time: -1 })
+                  .skip(offset)
+                  .limit(limit)
+                  .select('uid name status is_rerun failure.error_message failure.stack_trace failure.token info start_time end_time')
+                  .lean()
+                  .exec((err, tests) -> if err then rej(err) else res(tests))
+              )
+            ])
+          pageP.then(([total, tests]) ->
+            infoByUid = {}
+            tests.forEach((t) -> infoByUid[t.uid] = t.info)
+            Promise.all([
+              McpHeal.healForTests(tests, ciExact(product), ciExact(type))
+              if include_context then McpRead.enrichUids(tests.map((t) -> t.uid), ciExact(product), ciExact(type), infoByUid) else Promise.resolve({})
+            ]).then(([heals, ctx]) ->
+              items = tests.map((t, i) ->
+                item =
+                  uid: t.uid
+                  name: t.name
+                  status: t.status
+                  is_rerun: t.is_rerun or false
+                  error_message: (t.failure and t.failure.error_message) or null
+                  start_time: t.start_time
+                  end_time: t.end_time
+                if include_stack_trace
+                  st = (t.failure and t.failure.stack_trace) or null
+                  item.stack_trace = if st and st.length > 4000 then st.substring(0, 4000) + '… [truncated, ' + (st.length - 4000) + ' more chars; get_test_detail has up to 8000]' else st
+                  item.failure_token = (t.failure and t.failure.token) or null
+                if include_context and ctx[t.uid]
+                  Object.assign(item, ctx[t.uid])
+                Object.assign(item, heals[i])
+              )
+              resolve({ content: [{ type: 'text', text: JSON.stringify({ total_matching: total, returned: items.length, offset: offset, latest_only: latest_only, tests: items }, null, 2) }] })
             )
+          , reject)
         )
       )
   )
 
   server.tool('get_relation_fields',
-    'Discover available relation metadata for a product/type before using relation filters in get_tests. Returns distinct tag names, component names, team names, and custom field keys from both TestRelation (e.g. PartnerCode, XrayId) and test.info overrides. Call this first whenever a user asks to filter tests by something that might be a relation attribute (partner, squad, XRAY ticket, etc.).',
+    'Discover available relation metadata for a product/type before using relation filters in get_tests. Returns distinct tag names, component names, team names, and custom field keys from both TestRelation (e.g. Region, TicketId) and test.info overrides. Also returns group_filters: the group filters configured in Settings for the lane, e.g. "Owner" mapping components (or teams / tags / a custom key) to owner groups, as [{ name, type, groups: [{ name, values }] }]. Use their name and a group name with group_filter / group in get_tests and get_failure_summary, and read each test\'s groups field to see who owns it. Note that tags / components / teams may be empty when the lane relies on group filters or custom fields. Call this first whenever a user asks to filter tests by something that might be a relation attribute (partner, squad, owner, ticket, etc.).',
     {
       product: z.string()
       type:    z.string()
@@ -436,12 +543,13 @@ createMcpServer = ->
               )
           )
       )
-      Promise.all([tagsPromise, componentsPromise, teamsPromise, relationCustomKeysPromise, infoKeysPromise]).then(([tags, components, teams, relationCustomKeys, infoKeys]) ->
+      groupFiltersPromise = McpRead.loadGroupFilters(rq.product, rq.type)
+      Promise.all([tagsPromise, componentsPromise, teamsPromise, relationCustomKeysPromise, infoKeysPromise, groupFiltersPromise]).then(([tags, components, teams, relationCustomKeys, infoKeys, groupFilters]) ->
         allCustomKeys = Array.from(new Set(relationCustomKeys.concat(infoKeys))).sort()
         {
           content: [{
             type: 'text'
-            text: JSON.stringify({ tags, components, teams, custom_keys: allCustomKeys }, null, 2)
+            text: JSON.stringify({ tags, components, teams, custom_keys: allCustomKeys, group_filters: GroupFilter.describeGroupFilters(groupFilters) }, null, 2)
           }]
         }
       )
@@ -526,6 +634,7 @@ createMcpServer = ->
             }
           )
           annotateCycleWarnings(cycles)
+          FailureDigest.addLaneDeltas(cycles)
           { content: [{ type: 'text', text: JSON.stringify({ total_cycles: cycles.length, cycles: cycles }, null, 2) }] }
         else
           buildStats = results.map(makeLaneStat)
@@ -542,22 +651,23 @@ createMcpServer = ->
     )
 
   server.tool('get_statistics',
-    'Get pass/fail statistics for recent builds using a saved preset. Results are grouped by build cycle — each cycle shows a combined pass rate plus per-lane breakdown. Counts are computed from live test data (accurate, reflects reruns). Always call list_presets first to get available preset names, then call this tool with the chosen preset name. Do NOT guess or infer a preset name — it must come from the list_presets result.',
-    {
+    'Get pass/fail statistics for recent builds using a saved preset. Results are grouped by build cycle — each cycle shows a combined pass rate plus per-lane breakdown. Counts are computed from live test data (accurate, reflects reruns). Each lane carries previous_build_number, previous_pass_rate and pass_rate_delta (points, null when the older cycle has no such lane) against the same lane in the next older cycle; the combined line has the same. Always call list_presets first to get available preset names, then call this tool with the chosen preset name. Do NOT guess or infer a preset name — it must come from the list_presets result. Use since_hours, or since/before (ISO 8601 with offset), to keep only cycles that started in a time window.',
+    Object.assign({
       preset: z.string()
       cycles: z.number().int().min(1).max(10).optional().default(3)
-    },
-    ({ preset, cycles }) ->
+    }, McpRead.timeSchema),
+    ({ preset, cycles, since, since_hours, before }) ->
+      range = McpRead.timeRange({ since, since_hours, before })
       new Promise((resolve, reject) ->
         resolvePreset(preset, (err, q) ->
           if err then return reject(err)
-          resolve(q)
+          resolve(McpRead.applyTime(q, range))
         )
       ).then((query) -> statisticsFromQuery(query, cycles, true))
   )
 
   server.tool('search_statistics',
-    'Get pass/fail statistics using explicit filters. Returns a flat list of individual builds sorted by time. Use this only when the user has provided specific, exact filter values (product, type, version, browser, device, platform, team, stage). For general requests or multi-lane presets, use list_presets + get_statistics instead. All string filters are case-insensitive.',
+    'Get pass/fail statistics using explicit filters. Returns a flat list of individual builds sorted by time. Use this only when the user has provided specific, exact filter values (product, type, version, browser, device, platform, team, stage). For general requests or multi-lane presets, use list_presets + get_statistics instead. All string filters are case-insensitive. Use since_hours, or since/before (ISO 8601 with offset), to keep only builds that started in a time window.',
     {
       product:  z.string().optional()
       type:     z.string().optional()
@@ -568,8 +678,11 @@ createMcpServer = ->
       team:     z.string().optional()
       stage:    z.string().optional()
       builds:   z.number().int().min(1).max(50).optional().default(10)
+      since:       McpRead.timeSchema.since
+      since_hours: McpRead.timeSchema.since_hours
+      before:      McpRead.timeSchema.before
     },
-    ({ product, type, version, browser, device, platform, team, stage, builds }) ->
+    ({ product, type, version, browser, device, platform, team, stage, builds, since, since_hours, before }) ->
       q = {}
       if product  then q.product  = ciExact(product)
       if type     then q.type     = ciExact(type)
@@ -579,26 +692,54 @@ createMcpServer = ->
       if platform then q.platform = ciExact(platform)
       if team     then q.team     = ciExact(team)
       if stage    then q.stage    = ciExact(stage)
+      McpRead.applyTime(q, McpRead.timeRange({ since, since_hours, before }))
       statisticsFromQuery(q, builds)
   )
 
   server.tool('get_new_failures',
-    'Find tests that newly failed in the latest build cycle compared to previous cycles for a preset. Requires at least 2 cycles of history. Always call list_presets first to get preset names. IMPORTANT: After presenting the results to the user, always ask: "Would you like me to save an AI analysis prompt for these new failures as a local .md file?" If the user says yes, generate and save a .md file using this exact template:\n\n## Build Context\nPreset: {preset} | Latest build: {latest_build_number} | Compared against: {compared_against}\n\n## New Failures ({total_new_failures} tests)\n\n[Group tests by error_message. For each group:]\n### Group N — X test(s)\nError: "{error_message}"\nStack trace (include the FULL stack_trace text — do NOT truncate, Playwright call logs are essential for diagnosis):\n{full stack_trace}\nTests affected:\n  - {name} [uid: {uid}] — failed in: {failed_in_lanes[].label joined by ", "}{if file: " ({file})"}\n\n> Note: test source code is not included. Paste relevant test file contents if deeper analysis is needed.\n\n## Task\n1. For each group, what is the most likely root cause?\n2. Which groups likely share the same underlying issue?\n3. What should be investigated first (highest impact / easiest fix)?\n4. Which failures look like environment/infra issues vs code bugs vs test flakiness?\n\n## Instructions\n- Reproduce each failure locally by running the affected test(s) or tracing the code path.\n- If you have access to the repository, locate the relevant source files.\n- If the root cause is clear and the fix is safe, apply it directly.\n- If multiple groups share a root cause, fix them together.\n- If reproduction or a fix requires clarification, ask before proceeding.\n- Each failure may carry heal (the Auto-Heal signal for this run) and heal_history_count. Do not re-fix a test whose heal.status is pr_created (a fix PR exists, see heal.pr_url) or completed (it passed on rerun, usually flaky); list them in the report instead. A bug_confirmed status is a known product bug. In flight statuses (pending, queued, running, open, claimed) mean auto-heal is still working. Call get_heal_signal with heal.signal_id for the details.',
+    'Find tests that newly failed in the latest build cycle compared to previous cycles for a preset. Requires at least 2 cycles of history. Always call list_presets first to get preset names. IMPORTANT: After presenting the results to the user, always ask: "Would you like me to save an AI analysis prompt for these new failures as a local .md file?" If the user says yes, generate and save a .md file using this exact template:\n\n## Build Context\nPreset: {preset} | Latest build: {latest_build_number} | Compared against: {compared_against}\n\n## New Failures ({total_new_failures} tests)\n\n[Group tests by error_message. For each group:]\n### Group N — X test(s)\nError: "{error_message}"\nStack trace (include the FULL stack_trace text — do NOT truncate, Playwright call logs are essential for diagnosis):\n{full stack_trace}\nTests affected:\n  - {name} [uid: {uid}] — failed in: {failed_in_lanes[].label joined by ", "}{if file: " ({file})"}\n\n> Note: test source code is not included. Paste relevant test file contents if deeper analysis is needed.\n\n## Task\n1. For each group, what is the most likely root cause?\n2. Which groups likely share the same underlying issue?\n3. What should be investigated first (highest impact / easiest fix)?\n4. Which failures look like environment/infra issues vs code bugs vs test flakiness?\n\n## Instructions\n- Reproduce each failure locally by running the affected test(s) or tracing the code path.\n- If you have access to the repository, locate the relevant source files.\n- If the root cause is clear and the fix is safe, apply it directly.\n- If multiple groups share a root cause, fix them together.\n- If reproduction or a fix requires clarification, ask before proceeding.\n- Each failure may carry heal (the Auto-Heal signal for this run) and heal_history_count. Do not re-fix a test whose heal.status is pr_created (a fix PR exists, see heal.pr_url) or completed (it passed on rerun, usually flaky); list them in the report instead. A bug_confirmed status is a known product bug. In flight statuses (pending, queued, running, open, claimed) mean auto-heal is still working. Call get_heal_signal with heal.signal_id for the details. Each failure also carries relations (file, path, tags, components, teams, customs) and its quarantine / assignment / investigated state, so skip tests that are already quarantined, assigned or investigated. groups on each failure ({ "Owner": ["Team A"] }, empty list = unowned) comes from the Settings group filters; use it as the owner. Pass skip_incomplete true so a run that stopped early (fewer lanes than usual) is not used as the latest or as a baseline; the ignored builds are listed in skipped_incomplete_cycles. Each lane in failed_in_lanes has build_id and url (link to the launch). Set compact true to drop stack traces and custom fields when there are many failures (the full response can be very large). investigated.is_auto_triaged tells an automatic triage from a human one. Each failure has handled (quarantined, assigned or investigated by a person) and the result has handled_count; set only_unhandled true to get just the failures nobody has picked up. A new failure is one that failed in the latest cycle and in none of the compared ones; The result also has handled_breakdown (how many are quarantined, assigned, investigated by a person, only auto-triaged, unhandled) and error_groups (all new failures grouped by error message with handled / unhandled counts and sample tests), both over every new failure even when only_unhandled or compact is set, so a shared cause shows up without listing the handled ones. Each error group lists its lanes, owner groups and teams, and ids such as session ids are ignored when grouping; error_groups_limit / error_groups_offset page through the groups. new_failures_by_lane counts the new failures per lane. Each failure has test_url (opens the test in the launch of the lane it failed in; error_groups_samples sets how many sample tests each group lists). Set history_cycles N to see how often each new failure failed in the N cycles before the compared ones (earlier_failures); get_failure_summary has first_failed_build inside a time window.',
     {
       preset: z.string()
-      cycles: z.number().int().min(2).max(5).optional().default(2)
+      cycles: z.number().int().min(2).max(5).optional().default(2).describe('Cycles to look at, the latest included: the latest cycle is compared with the cycles before it (3 = the latest against the 2 before it)')
+      only_unhandled: z.boolean().optional().default(false).describe('true = return only failures nobody has picked up: not quarantined, not assigned and not investigated by a person (auto-triage alone does not count as handled). handled_count says how many were left out.')
+      compact: z.boolean().optional().default(false).describe('true = leave out stack_trace and the relation custom fields of each failure (the response is much smaller; use get_test_detail with the uid for the full failure)')
+      error_groups_limit: z.number().int().min(1).max(100).optional().default(10).describe('How many error_groups to return (default 10); error_groups_offset pages through the rest (total_groups says how many there are)')
+      error_groups_samples: z.number().int().min(1).max(20).optional().default(3).describe('Sample tests listed per error group (default 3)')
+      error_groups_offset: z.number().int().min(0).optional().default(0).describe('Skip this many error_groups (paging)')
+      history_cycles: z.number().int().min(0).max(30).optional().default(0).describe('0 = off. N = also look at the N cycles before the compared ones and add earlier_failures to each new failure: how many of those cycles it failed in, the last and the first of them. Tells a first-ever failure from one that comes back every few days.')
+      skip_incomplete: z.boolean().optional().default(false).describe('true = ignore cycles where fewer lanes ran than in the fullest of the recent cycles (a run that stopped early), so a partial run is neither the latest nor a baseline. The ignored build numbers are returned in skipped_incomplete_cycles.')
     },
-    ({ preset, cycles }) ->
+    ({ preset, cycles, skip_incomplete, compact, only_unhandled, history_cycles, error_groups_limit, error_groups_samples, error_groups_offset }) ->
+      frontendUrl = ''
       new Promise((resolve, reject) ->
         resolvePreset(preset, (err, query) ->
           if err then return reject(err)
           resolve(query)
         )
       ).then((query) ->
-        getTopBuildNumbers(query, cycles).then((buildNumbers) ->
-          if buildNumbers.length < 2
+        getFrontendUrl().then((u) ->
+          frontendUrl = u
+          query
+        )
+      ).then((query) ->
+        baseCount = if skip_incomplete then Math.min(cycles + 5, 10) else cycles
+        fetchCount = baseCount + history_cycles
+        getTopBuildNumbers(query, fetchCount).then((fetchedNumbers) ->
+          if fetchedNumbers.length < 2
             return { content: [{ type: 'text', text: JSON.stringify({ error: 'Not enough build cycles found — need at least 2 to compare' }, null, 2) }] }
-          fetchExactBuilds(query, buildNumbers).then((builds) ->
+          fetchExactBuilds(query, fetchedNumbers).then((fetchedBuilds) ->
+            baseNumbers = fetchedNumbers.slice(0, baseCount)
+            buildNumbers = baseNumbers
+            skippedIncomplete = []
+            if skip_incomplete
+              laneCount = {}
+              fetchedBuilds.forEach((b) -> laneCount[b.build] = (laneCount[b.build] or 0) + 1)
+              maxLanes = Math.max(0, baseNumbers.map((bn) -> laneCount[bn] or 0)...)
+              skippedIncomplete = baseNumbers.filter((bn) -> (laneCount[bn] or 0) < maxLanes)
+              buildNumbers = baseNumbers.filter((bn) -> (laneCount[bn] or 0) >= maxLanes).slice(0, cycles)
+              if buildNumbers.length < 2
+                return { content: [{ type: 'text', text: JSON.stringify({ error: 'Not enough complete build cycles found — need at least 2 to compare', skipped_incomplete_cycles: skippedIncomplete }, null, 2) }] }
+            builds = fetchedBuilds.filter((b) -> buildNumbers.indexOf(b.build) >= 0)
             latestBN    = buildNumbers[0]
             previousBNs = buildNumbers.slice(1)
 
@@ -615,6 +756,8 @@ createMcpServer = ->
               if b.extras and b.extras.size > 0
                 b.extras.forEach((val) -> if val then parts.push(val))
               buildLaneMap[b._id.toString()] =
+                build_id: b._id.toString()
+                url:      buildLaunchUrl(frontendUrl, b)
                 build_number: b.build
                 team:     b.team     or ''
                 browser:  b.browser  or ''
@@ -678,24 +821,85 @@ createMcpServer = ->
 
                 withHeal = (done) ->
                   if newFailures.length is 0 or latestBuilds.length is 0 then return done()
-                  McpHeal.healForNewFailures(newFailures.map((f) -> f.uid), latestBuildIds, ciExact(latestBuilds[0].product), ciExact(latestBuilds[0].type)).then((heals) ->
-                    newFailures.forEach((f) -> Object.assign(f, heals[f.uid]))
+                  uidsOfFailures = newFailures.map((f) -> f.uid)
+                  laneProduct = ciExact(latestBuilds[0].product)
+                  laneType = ciExact(latestBuilds[0].type)
+                  Promise.all([
+                    McpHeal.healForNewFailures(uidsOfFailures, latestBuildIds, laneProduct, laneType)
+                    McpRead.enrichUids(uidsOfFailures, laneProduct, laneType)
+                  ]).then(([heals, ctx]) ->
+                    newFailures.forEach((f) ->
+                      Object.assign(f, ctx[f.uid])
+                      Object.assign(f, heals[f.uid])
+                      f.test_url = if f.failed_in_lanes?[0]?.url then testInLaneUrl(f.failed_in_lanes[0].url, f.name) else testUrl(frontendUrl, f.uid)
+                      # handled = someone has picked it up: quarantined, assigned, or investigated by a person (auto-triage alone is not)
+                      f.handled = Boolean(f.quarantine or f.assignment or (f.investigated and not f.investigated.is_auto_triaged))
+                    )
                     done()
                   , reject2)
 
-                buildResult = -> withHeal(->
+                # earlier_failures: in how many of the cycles before the compared ones each new failure failed
+                withHistory = (done) ->
+                  if history_cycles is 0 or newFailures.length is 0 then return done()
+                  oldestIdx = fetchedNumbers.indexOf(buildNumbers[buildNumbers.length - 1])
+                  historyNumbers = fetchedNumbers.slice(oldestIdx + 1, oldestIdx + 1 + history_cycles)
+                  numberById = {}
+                  historyBuilds = fetchedBuilds.filter((b) -> historyNumbers.indexOf(b.build) >= 0)
+                  historyBuilds.forEach((b) -> numberById[b._id.toString()] = b.build)
+                  Test.aggregate([
+                    { $match: { build: { $in: historyBuilds.map((b) -> b._id) }, uid: { $in: newFailures.map((f) -> f.uid) } } }
+                    { $sort: { is_rerun: -1, start_time: -1 } }
+                    { $group: { _id: { build: '$build', uid: '$uid' }, status: { $first: '$status' } } }
+                    { $match: { status: { $in: ['FAIL', 'RERUN_FAIL'] } } }
+                  ]).exec((errH, rows) ->
+                    if errH then return reject2(errH)
+                    failedBy = {}
+                    rows.forEach((r) ->
+                      bn = numberById[r._id.build.toString()]
+                      if bn? then (failedBy[r._id.uid] ?= []).push(bn)
+                    )
+                    newFailures.forEach((f) ->
+                      nums = failedBy[f.uid] or []
+                      f.earlier_failures =
+                        window_cycles: historyNumbers.length
+                        failed_in_cycles: nums.length
+                        last_failed_build: if nums.length then Math.max(nums...) else null
+                        first_failed_build: if nums.length then Math.min(nums...) else null
+                    )
+                    done()
+                  )
+
+                buildResult = -> withHistory(-> withHeal(->
+                  totalNew = newFailures.length
+                  handledCount = newFailures.filter((f) -> f.handled).length
+                  handledBreakdown = FailureDigest.handledBreakdown(newFailures)
+                  errorGroups = FailureDigest.errorGroups(newFailures, error_groups_limit, 200, error_groups_samples, error_groups_offset)
+                  byLane = FailureDigest.laneCounts(newFailures)
+                  if only_unhandled
+                    newFailures = newFailures.filter((f) -> not f.handled)
+                  if compact
+                    newFailures.forEach((f) ->
+                      delete f.stack_trace
+                      if f.relations then f.relations = Object.assign({}, f.relations, { customs: {} })
+                    )
                   resolve2({
                     content: [{
                       type: 'text'
                       text: JSON.stringify({
                         latest_build_number: latestBN
                         compared_against: previousBNs
-                        total_new_failures: newFailures.length
+                        skipped_incomplete_cycles: skippedIncomplete
+                        total_new_failures: totalNew
+                        handled_count: handledCount
+                        handled_breakdown: handledBreakdown
+                        error_groups: errorGroups
+                        new_failures_by_lane: byLane
+                        returned: newFailures.length
                         new_failures: newFailures
                       }, null, 2)
                     }]
                   })
-                )
+                ))
 
                 missingUids = newFailures.filter((f) -> not f.file and not f.path).map((f) -> f.uid)
                 if missingUids.length is 0
@@ -720,6 +924,18 @@ createMcpServer = ->
   )
 
   McpHeal.register(server, { ciExact: ciExact })
+  McpInsights.register(server)
+  McpRead.register(server, {
+    ciExact: ciExact
+    ciPrefix: ciPrefix
+    ciContains: ciContains
+    resolvePreset: resolvePreset
+    liveTestCounts: liveTestCounts
+    getFrontendUrl: getFrontendUrl
+    buildLaunchUrl: buildLaunchUrl
+    testUrl: testUrl
+    testInLaneUrl: testInLaneUrl
+  })
 
   server
 

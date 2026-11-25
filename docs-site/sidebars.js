@@ -6,6 +6,7 @@
 const sidebars = {
   docsSidebar: [
     'index',
+    'why-ureport',
     {
       type: 'category',
       label: 'Core',
@@ -14,6 +15,7 @@ const sidebars = {
         'installation',
         'getting-started',
         'test-analysis',
+        'insights',
         'dashboards',
         'quarantine',
         'ai-analysis',

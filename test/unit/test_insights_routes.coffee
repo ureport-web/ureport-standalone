@@ -45,8 +45,12 @@ freshRouter = (modulePath) ->
   stubbed.push { resolved: resolved, previous: require.cache[resolved] }
   delete require.cache[resolved]
   require(modulePath)
+# the router reads through the insights service, so that has to load against the fakes too
+freshRouter('../../src/utils/insights_service')
 insightsRouter = freshRouter('../../src/routes/insights')
 restoreStubs()
+# the service holds the fakes now; take it out of the cache so no other test file gets it
+delete require.cache[require.resolve('../../src/utils/insights_service')]
 
 makeApp = ->
   app = express()

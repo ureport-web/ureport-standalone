@@ -981,7 +981,8 @@ router.post '/search', (req, res, next) ->
   regexEnd = /\$$/;
 
   if(req.body.specificQueries)
-    query = { $or : req.body.specificQueries }
+    # The specific queries carry no is_archive, so without this an archived build still counts as a lane's last run
+    query = { $and : [ { is_archive: req.body.is_archive || false }, { $or : req.body.specificQueries } ] }
   else
     productTrim = req.body.product.trim()
     typeTrim = req.body.type.trim()
