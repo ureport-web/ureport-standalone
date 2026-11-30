@@ -6,6 +6,10 @@ description: Automatically suppress flaky tests in UReport with quarantine rules
 
 # Test Quarantine
 
+:::tip See it in a story
+How assignment, triage, quarantine and auto-heal fit together is walked through in [Life of a Failing Test](./failure-lifecycle).
+:::
+
 Quarantine automatically isolates consistently failing tests so they stop cluttering the failure list. While quarantined tests are hidden in Launches (the default), they are left out of the totals and pass rate shown there — the team can focus on real failures.
 
 ---
@@ -19,6 +23,7 @@ When a test is quarantined:
 - Results stored in UReport are not changed — quarantine only affects what Launches shows
 - A **Quarantined** badge (lock icon) appears on the test in the Launches view and dashboards
 - Use the **Quarantined Tests** section of the Launches filter menu (**Not Quarantined**, **Quarantined Only**, **Both**) to see both the **effective pass rate** (quarantined hidden) and the **real pass rate** (including them). The totals and pass rate follow the filter.
+- For a quick flip, use the link next to the test count: **"(9 quarantined, hidden · Show)"** shows them in one click, and once shown it reads **"(quarantined shown · Hide)"** to hide them again. No need to open the filter menu.
 
 This is the key difference between quarantine and triage:
 - **Triage** — labels a test as known-failing, but it stays in the list and still counts against the pass rate
@@ -35,8 +40,61 @@ Quarantine is rule-driven and automatic — no one needs to manually flag flaky 
 | Action | Effect | Re-quarantined? | Use case |
 |---|---|---|---|
 | **Resolve** | Clears the active quarantine flag | Yes — rule will re-quarantine if test keeps failing | "I think this is fixed, let's see if it holds" |
-| **Exempt** | Excludes from all quarantine rules | No — evaluator skips exempt tests | "This test is known-flaky and we don't care about it" |
+| **Exempt** | Excludes from all quarantine rules | No — evaluator skips exempt tests, for 90 days (the exempt entry is then removed, see [Lifecycle and History](#lifecycle-and-history)) | "This test is known-flaky and we don't care about it" |
 | **Un-exempt** | Removes the exemption, restoring eligibility | Yes — evaluator will re-quarantine if test keeps failing | "We fixed it, let the rule evaluate it again" |
+
+---
+
+## Lifecycle and History
+
+Quarantine keeps two kinds of records for a test:
+
+| Record | What it holds | When it is removed |
+|---|---|---|
+| **Live entry** | One per test, product and type: the current state (active, resolved or exempt), `quarantined_at`, `resolved_at` and the **cycle number** | A resolved or exempt entry is deleted **90 days after `resolved_at`**. An active entry is never deleted by this |
+| **History row** | One per quarantine stay that has **ended**: when it started, when it ended, who ended it (`auto`, `manual` or `exempt`), the rule and the cycle number | Never. History has no expiry |
+
+The **cycle number** counts how many times a test has been quarantined: 1 for the first time, 2 for the second, and so on. The Quarantine page shows a badge "Quarantined N times" with the history in the expanded row, and the **Repeat only** toggle lists tests quarantined more than once.
+
+### Example
+
+`checkout > pay with saved card` over six months:
+
+```
+Day 1    Fails in 3 of the last 10 builds, so the rule quarantines it.
+         Live entry:  active,   quarantined_at Day 1,  resolved_at empty,   cycle 1
+         History:     nothing yet (a row is written only when a stay ends)
+
+Day 20   It passes 3 builds in a row, so it is auto-resolved.
+         Live entry:  resolved, resolved_at Day 20,                         cycle 1
+         History:     row { cycle 1, Day 1 to Day 20, resolved_by auto }
+
+Day 40   It fails again, so the rule quarantines it again. The live entry is reused.
+         Live entry:  active,   quarantined_at Day 40, resolved_at REMOVED, cycle 2
+         History:     the cycle 1 row is still there
+
+Day 90   An admin resolves it by hand.
+         Live entry:  resolved, resolved_at Day 90,                         cycle 2
+         History:     two rows (cycle 1 auto, cycle 2 manual)
+
+Day 180  The live entry has been resolved for 90 days, so it is deleted.
+         History:     both rows stay
+
+Day 200  It fails again. There is no live entry, so UReport reads the highest cycle in the
+         history (2) and creates a new live entry with cycle 3.
+```
+
+`resolved_at` is cleared when a test is quarantined again. Otherwise the 90-day expiry would delete an active quarantine.
+
+### What removes quarantine data
+
+| Action | What is removed |
+|---|---|
+| **90-day expiry** | The live entry of a resolved or exempt test, 90 days after `resolved_at`. This includes an exempt entry: after that the test is no longer exempt and can be quarantined again. History is kept |
+| **Delete** on the Quarantine page (admin) | The selected live entries. No history row is written |
+| **Purge builds** | When every build of a product and type is purged, all live entries of that product and type are deleted. A partial purge leaves them, and the evaluator tidies up as later builds run |
+
+Resolving or exempting a test does not delete anything at that moment: it ends the stay, writes the history row, and starts the 90-day clock on the live entry.
 
 ---
 
@@ -167,7 +225,7 @@ Automatically after every build status calculation — never blocks the build re
 | Badge | Meaning |
 |---|---|
 | **Quarantined** | Currently quarantined — hidden from Launches and left out of its pass rate by default, shown with badge in Launches and dashboards |
-| **Exempt** | Excluded from all quarantine rules — can be un-exempted to restore eligibility |
+| **Exempt** | Excluded from all quarantine rules for 90 days, then the exempt entry is removed. Can be un-exempted earlier to restore eligibility |
 | **Resolved** | Was quarantined but has since passed enough consecutive builds — no longer quarantined |
 
 ---
@@ -183,7 +241,7 @@ Navigate to **Administration → Quarantined Tests**. By default shows only acti
 | Action | Description |
 |---|---|
 | **Resolve** (✓) | Marks as resolved. Rule will re-quarantine if test continues failing in future builds. |
-| **Exempt** (🚫) | Excludes from all quarantine rules. |
+| **Exempt** (🚫) | Excludes from all quarantine rules. The exempt entry is removed 90 days later. |
 | **Un-exempt** (↩) | Shown on exempt tests. Removes exemption — test becomes eligible for quarantine again. |
 
 Resolved tests show no action buttons. Exempt tests show only Un-exempt.

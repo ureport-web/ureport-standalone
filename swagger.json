@@ -5262,7 +5262,7 @@
           "InvestigatedTest"
         ],
         "summary": "Create or update an investigated test (upsert)",
-        "description": "Requires authentication. With _id in the body this updates that record and needs update permission on investigate (admin, operator); without _id a new record is created and needs create permission (admin, operator). Top-level keys starting with $ are stripped. Writes a \"Triaged\" audit record.",
+        "description": "Requires authentication. With _id in the body this updates that record and needs update permission on investigate (admin, operator); without _id a new record is created and needs create permission (admin, operator). Top-level keys starting with $ are stripped. Writes a \"Triaged\" audit record. Also closes the open assignment of each triaged test that is for the same failure (same token, or with no token the same error message): its state becomes RESOLVED with resolved_reason triage. A failure to close assignments does not fail the triage.",
         "responses": {
           "200": {
             "description": "Saved record",
@@ -5308,7 +5308,7 @@
           "InvestigatedTest"
         ],
         "summary": "Create multiple investigated tests",
-        "description": "Requires authentication. Requires create permission on investigate (admin, operator). The body is a JSON array. One audit record covers the whole batch. On an insert error the error object is returned with status 200.",
+        "description": "Requires authentication. Requires create permission on investigate (admin, operator). The body is a JSON array. One audit record covers the whole batch. Also closes the open assignment of each triaged test that is for the same failure (same token, or with no token the same error message): its state becomes RESOLVED with resolved_reason triage. A failure to close assignments does not fail the triage. On an insert error the error object is returned with status 200.",
         "responses": {
           "200": {
             "description": "Inserted records",
@@ -14666,7 +14666,7 @@
           "MCP"
         ],
         "summary": "Model Context Protocol endpoint (Streamable HTTP)",
-        "description": "Mounted at /mcp, NOT under /api (full URL is {host}/mcp). Stateless MCP Streamable HTTP transport (JSON-RPC 2.0 messages); a new server is created per request. Requires an API token via Authorization: Bearer or an authenticated session. The Accept header is forced to application/json, text/event-stream. Exposes read-only ureport tools: presets, products, builds and build detail, statistics, failure summary for a time window, tests (with relations and quarantine / assignment / investigated state), test detail and history, new failures, quarantined tests, assignments, investigated tests, relation fields (including the group filters from Settings, e.g. Owner, which also appear as groups on each test and as group_filter / group arguments) and auto-heal (get_heal_signals has a compact mode). get_new_failures can skip incomplete cycles (skip_incomplete), returns a launch url per lane, marks failures already handled (handled_count, only_unhandled), summarises all new failures (handled_breakdown, error_groups), can look back (history_cycles), pages the error groups (error_groups_limit, error_groups_offset), counts new failures per lane (new_failures_by_lane), gives a test_url per failure and has a compact mode. get_failure_summary has compact and test_url, the get_insights_* tools (quarantine, triage, assignment with group_by team or component, overlap, speed, flaky, ai_accuracy) return the same numbers as the Insights page, get_heal_signals fills a missing lane from the signal",
+        "description": "Mounted at /mcp, NOT under /api (full URL is {host}/mcp). Stateless MCP Streamable HTTP transport (JSON-RPC 2.0 messages); a new server is created per request. Requires an API token via Authorization: Bearer or an authenticated session. The Accept header is forced to application/json, text/event-stream. Exposes read-only ureport tools: presets, products, builds and build detail, statistics, failure summary for a time window, tests (with relations and quarantine / assignment / investigated state), test detail and history, new failures, quarantined tests, assignments, investigated tests, relation fields (including the group filters from Settings, e.g. Owner, which also appear as groups on each test and as group_filter / group arguments) and auto-heal (get_heal_signals has a compact mode). get_new_failures can skip incomplete cycles (skip_incomplete), returns a launch url per lane, marks failures already handled (handled_count, only_unhandled), summarises all new failures (handled_breakdown, error_groups), can look back (history_cycles), pages the error groups (error_groups_limit, error_groups_offset), counts new failures per lane (new_failures_by_lane), gives a test_url per failure and has a compact mode. get_failure_summary has compact and test_url, the get_insights_* tools (quarantine, triage, assignment with group_by team or component, overlap, speed, flaky, ai_accuracy) return the same numbers as the Insights page, get_heal_signals fills a missing lane from the build of the signal, and get_heal_signals / get_heal_summary take lane filters (team, browser, device, platform, stage, version). get_failure_summary marks tests that already failed in the oldest build of the window (failing_since_window_start). get_statistics gives a per-lane pass rate change vs the older cycle, and pass_rate_excl_quarantine (quarantine = the list as it is now) with the quarantined_* counts; with from / to (Toronto dates, no cycle cap) it rolls up per day or Sunday to Saturday week (group_by), takes several presets, exclude_skipped and summary_only, can count the failing tests nobody has analyzed (include_failure_analysis: failed_investigated, failed_unanalyzed), can leave out runs that stopped early (skip_incomplete, skipped_incomplete_cycles), and search_statistics has the same quarantine fields. list_presets returns the lanes of each preset, and get_quarantined_tests pages with limit and offset (total_matching). get_failure_summary has max_message_chars and get_investigated_tests / failures carry a tracking_url. List and statistics tools accept a time window (since_hours, since, before).",
         "responses": {
           "200": {
             "description": "JSON-RPC response (application/json or text/event-stream)",
@@ -16635,7 +16635,7 @@
           "Auto-Heal: Signals"
         ],
         "summary": "Preview resolved playbook values for a test (no dispatch)",
-        "description": "No signal is created and no AI call is made.",
+        "description": "No signal is created and no AI call is made. prTitle and prBaseBranch are null when the playbook has the create pull request stage switched off, even if it still holds values.",
         "parameters": [
           {
             "name": "testId",
@@ -19356,7 +19356,7 @@
           "Auto-Heal: Exclusions"
         ],
         "summary": "Failing tests that exclusion rules cover, per build",
-        "description": "Used by the launches page to mark excluded tests. For each build, reports the tests whose final status is FAIL that an active rule covers, using the same lane scope check and matcher as auto-trigger. Reads only; match counts are not changed. Builds with nothing excluded are left out. Any signed-in user.",
+        "description": "Used by the launches page to mark excluded tests. For each build, reports the tests whose final status is FAIL that an active rule covers, using the same lane scope check and matcher as auto-trigger. Reads only; match counts are not changed. Builds with nothing excluded are left out. laneOff lists the builds whose lane has auto-heal off or no enabled scope covering them. Any signed-in user.",
         "responses": {
           "200": {
             "description": "Excluded failing tests by build id, then test uid.",
@@ -19383,6 +19383,18 @@
                             }
                           }
                         }
+                      }
+                    },
+                    "laneOff": {
+                      "type": "object",
+                      "description": "Builds auto-heal does not run for at all, keyed by build id: no failure of them gets a signal.",
+                      "additionalProperties": {
+                        "type": "string",
+                        "enum": [
+                          "disabled",
+                          "no_scope"
+                        ],
+                        "description": "disabled = no lane setting or auto-heal is off; no_scope = it is on but no enabled scope covers the build."
                       }
                     }
                   }

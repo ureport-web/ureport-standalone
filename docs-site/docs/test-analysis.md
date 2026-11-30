@@ -110,7 +110,7 @@ Up to six tabs are available, some conditional:
 | **Steps** | Always | Structured steps — Setup, Body, Teardown — with search and rerun comparison |
 | **Run** | Always | Command to re-run this specific test locally |
 | **Analytics** | Always | Full run history (last 6 months) with pass-rate stats and duration trend chart |
-| **Issue History** | Only when the test has been triaged before | Chronological table of past triage entries |
+| **Triage History** | Only when the test has been triaged before | Chronological table of past triage entries |
 
 ### Overview Tab
 

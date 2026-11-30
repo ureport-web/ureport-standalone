@@ -23,6 +23,8 @@ trackNumber = (tracking) ->
 # Full link, or null when the ticket number or the tracker URL is missing
 trackingUrl = (issueTrackingUrl, tracking) ->
   ticket = trackNumber(tracking)
+  # the ticket was saved as a full link: it already is the link
+  if /^https?:\/\//i.test(ticket) then return ticket
   base = normalizeBase(issueTrackingUrl)
   if ticket is '' or base is '' then return null
   withTrackerPath(base) + ticket

@@ -16,6 +16,10 @@ describe 'tracking_url.normalizeBase', ->
 
 describe 'tracking_url.trackingUrl', ->
 
+  it 'a ticket saved as a full link is the link, not glued behind the tracker url', ->
+    trackingUrl('https://plusgrade.jira.com', { track_number: 'https://plusgrade.atlassian.net/browse/QVF-545' }).should.equal 'https://plusgrade.atlassian.net/browse/QVF-545'
+    trackingUrl('', { track_number: 'http://x.example.com/T-1' }).should.equal 'http://x.example.com/T-1'
+
   it 'appends the ticket to a full base path', ->
     trackingUrl('https://git.example.com/org/repo/issues', { track_number: 42 }).should.equal 'https://git.example.com/org/repo/issues/42'
 

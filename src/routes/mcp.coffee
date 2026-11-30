@@ -9,11 +9,14 @@ Test = require('../models/test')
 TestRelation = require('../models/test_relation')
 SystemSetting = require('../models/system_setting')
 Preset = require('../models/preset')
+QuarantinedTest = require('../models/quarantined_test')
+InvestigatedTest = require('../models/investigated_test')
 McpHeal = require('./mcp_heal')
 McpRead = require('./mcp_read')
 McpInsights = require('./mcp_insights')
 GroupFilter = require('../utils/group_filter')
 FailureDigest = require('../utils/failure_digest')
+Scorecard = require('../utils/scorecard')
 
 getFrontendUrl = ->
   new Promise((resolve) ->
@@ -39,6 +42,9 @@ testUrl = (baseUrl, uid) ->
 # Opens the test inside the launch of the run it failed in: that launch url plus a search for the test name
 testInLaneUrl = (launchUrl, name) ->
   launchUrl + '&search=' + encodeURIComponent(name or '')
+
+# A boolean that also accepts the text "true" / "false" (some MCP clients send every value as text)
+looseBoolean = -> z.preprocess(((v) -> if v is 'true' then true else if v is 'false' then false else v), z.boolean())
 
 createMcpServer = ->
   server = new McpServer({ name: 'ureport', version: '1.0.0' })
@@ -106,14 +112,16 @@ createMcpServer = ->
     )
     cycles
 
+  # newest `cycles` build numbers of a query; cycles null = all of them
   getTopBuildNumbers = (query, cycles) ->
     new Promise((resolve, reject) ->
-      Build.aggregate([
+      pipeline = [
         { $match: query }
         { $group: { _id: '$build', maxTime: { $max: '$start_time' } } }
         { $sort: { maxTime: -1 } }
-        { $limit: cycles }
-      ]).exec((err, results) ->
+      ]
+      if cycles then pipeline.push({ $limit: cycles })
+      Build.aggregate(pipeline).exec((err, results) ->
         if err then return reject(err)
         resolve(results.map((r) -> r._id))
       )
@@ -124,7 +132,7 @@ createMcpServer = ->
     new Promise((resolve, reject) ->
       Build.find(exactQuery)
         .sort({ start_time: -1 })
-        .select('_id build version product type start_time end_time browser device platform platform_version team stage extras')
+        .select('_id build version product type start_time end_time browser device platform platform_version team stage extras extras_key')
         .exec((err, builds) ->
           if err then return reject(err)
           resolve(builds)
@@ -250,13 +258,22 @@ createMcpServer = ->
   )
 
   server.tool('list_presets',
-    'List all saved presets. Returns preset names and descriptions. Call this before list_builds or get_statistics when the user wants to filter by preset but has not specified a preset name. If the result is an empty array, inform the user that no presets are configured and ask them to specify filters directly (product, type, platform, team, etc.).',
+    'List all saved presets. Returns preset names, descriptions and lanes: the filters of each preset (product, type, version, browser, platform, platform_version, team, stage, device, extras), so you can check what a preset covers (e.g. which stage). Call this before list_builds or get_statistics when the user wants to filter by preset but has not specified a preset name. If the result is an empty array, inform the user that no presets are configured and ask them to specify filters directly (product, type, platform, team, etc.).',
     {},
     () ->
       new Promise((resolve, reject) ->
-        Preset.find({}).select('name description').sort({ name: 1 }).exec((err, presets) ->
+        Preset.find({}).select('name description lanes').sort({ name: 1 }).lean().exec((err, presets) ->
           if err then return reject(err)
-          items = presets.map((p) -> { name: p.name, description: p.description or '' })
+          items = presets.map((p) ->
+            lanes = (p.lanes or []).map((l) ->
+              out = {}
+              ['product', 'type', 'version', 'browser', 'platform', 'platform_version', 'team', 'stage', 'device'].forEach((k) -> if l[k] then out[k] = l[k])
+              extras = if l.extras instanceof Map then Object.fromEntries(l.extras) else (l.extras or {})
+              if Object.keys(extras).length > 0 then out.extras = extras
+              out
+            )
+            { name: p.name, description: p.description or '', lanes: lanes }
+          )
           resolve({ content: [{ type: 'text', text: JSON.stringify(items, null, 2) }] })
         )
       )
@@ -555,17 +572,118 @@ createMcpServer = ->
       )
   )
 
-  statisticsFromQuery = (query, builds, grouped = false) ->
+  # The quarantine list as it is NOW: active records of each build's product + type whose scope fits the build's
+  # lane, the same list the UI hides by default. Resolves { uidsByBuild: { buildId: Set of uids }, allUids: [uid] }.
+  quarantineUidsFor = (builds) ->
+    empty = { uidsByBuild: {}, allUids: [] }
+    if builds.length is 0 then return Promise.resolve(empty)
+    seen = {}
+    pairs = []
+    builds.forEach((b) ->
+      k = "#{b.product}|#{b.type}"
+      unless seen[k]
+        seen[k] = true
+        pairs.push({ product: b.product, type: b.type })
+    )
+    new Promise((resolve) ->
+      QuarantinedTest.find({ $or: pairs, is_active: true }).select('uid product type scope').lean().exec((err, records) ->
+        if err or records.length is 0 then return resolve(empty)
+        uidsByBuild = {}
+        allUids = {}
+        builds.forEach((b) ->
+          set = new Set()
+          records.forEach((r) -> if Scorecard.quarantineAppliesToBuild(r, b) then set.add(r.uid))
+          if set.size > 0
+            uidsByBuild[b._id.toString()] = set
+            set.forEach((u) -> allUids[u] = true)
+        )
+        resolve({ uidsByBuild: uidsByBuild, allUids: Object.keys(allUids) })
+      )
+    )
+
+  # Quarantine counts per build id: the quarantine list (see quarantineUidsFor) applied to the newest result of
+  # each test in the build. Resolves { buildId: { total, pass, fail, skip } }.
+  quarantineCountsFor = (builds, quarantine) ->
+    if quarantine.allUids.length is 0 then return Promise.resolve({})
+    new Promise((resolve) ->
+      Test.aggregate([
+        { $match: { build: { $in: builds.map((b) -> b._id) }, uid: { $in: quarantine.allUids } } }
+        { $sort: { is_rerun: -1, start_time: -1 } }
+        { $group: { _id: { build: '$build', uid: '$uid' }, status: { $first: '$status' } } }
+      ]).exec((err, rows) ->
+        if err then return resolve({})
+        out = {}
+        rows.forEach((r) ->
+          id = r._id.build.toString()
+          set = quarantine.uidsByBuild[id]
+          unless set and set.has(r._id.uid) then return
+          c = out[id] ?= { total: 0, pass: 0, fail: 0, skip: 0 }
+          c.total += 1
+          if r.status in ['PASS', 'RERUN_PASS'] then c.pass += 1
+          else if r.status in ['FAIL', 'RERUN_FAIL'] then c.fail += 1
+          else if r.status in ['SKIP', 'RERUN_SKIP'] then c.skip += 1
+        )
+        resolve(out)
+      )
+    )
+
+  # Failing tests of the builds (newest result of each test is a fail) split into analyzed (the test has an
+  # investigation, by a person or an automatic triage) and not analyzed. Failing tests that are quarantined are
+  # left out, the UI hides them. Resolves { buildId: { failed_investigated, failed_auto_triaged, failed_unanalyzed, _unanalyzed } }.
+  failureAnalysisFor = (builds, quarantine) ->
+    if builds.length is 0 then return Promise.resolve({})
+    byId = {}
+    builds.forEach((b) -> byId[b._id.toString()] = b)
+    new Promise((resolve) ->
+      Test.aggregate([
+        { $match: { build: { $in: builds.map((b) -> b._id) } } }
+        { $sort: { is_rerun: -1, start_time: -1 } }
+        { $group: { _id: { build: '$build', uid: '$uid' }, status: { $first: '$status' }, name: { $first: '$name' } } }
+        { $match: { status: { $in: ['FAIL', 'RERUN_FAIL'] } } }
+      ]).allowDiskUse(true).exec((err, rows) ->
+        if err or rows.length is 0 then return resolve({})
+        failing = rows.map((r) ->
+          b = byId[r._id.build.toString()]
+          { buildId: r._id.build.toString(), product: b.product, type: b.type, uid: r._id.uid, name: r.name }
+        )
+        seen = {}
+        pairs = []
+        failing.forEach((f) ->
+          k = "#{f.product}|#{f.type}"
+          unless seen[k]
+            seen[k] = true
+            pairs.push({ product: f.product, type: f.type })
+        )
+        uids = Array.from(new Set(failing.map((f) -> f.uid)))
+        InvestigatedTest.find({ $or: pairs, uid: { $in: uids } }).select('uid product type is_auto_triaged').lean().exec((err2, docs) ->
+          investigated = new Map()
+          if not err2
+            docs.forEach((d) ->
+              key = Scorecard.testKey(d.product, d.type, d.uid)
+              prev = investigated.get(key)
+              # a person's investigation wins over an automatic one
+              if not prev or (prev.auto and not d.is_auto_triaged) then investigated.set(key, { auto: d.is_auto_triaged is true })
+            )
+          resolve(Scorecard.classifyFailures(failing, quarantine.uidsByBuild, investigated))
+        )
+      )
+    )
+
+  # Counts of the builds matching a query. limit = number of cycles (grouped) or builds (flat); null = no limit.
+  # grouped resolves { cycles }, flat resolves { builds }. opts.excludeSkipped takes skips out of the rates.
+  statisticsData = (query, limit, grouped, opts = {}) ->
     resultsPromise = if grouped
-      getTopBuildNumbers(query, builds).then((buildNumbers) ->
-        if buildNumbers.length is 0 then Promise.resolve([]) else fetchExactBuilds(query, buildNumbers)
+      getTopBuildNumbers(query, limit).then((buildNumbers) ->
+        # every lane of those build numbers, also the ones that started outside the time window: a night
+        # that runs across the window edge (or Toronto midnight) must not be cut in two
+        if buildNumbers.length is 0 then Promise.resolve([]) else fetchExactBuilds(opts.laneQuery or query, buildNumbers)
       )
     else
       new Promise((resolve, reject) ->
-        Build.find(query)
-          .sort({ start_time: -1 })
-          .limit(builds)
-          .select('_id build version product type start_time browser device platform platform_version team stage')
+        cursor = Build.find(query).sort({ start_time: -1 })
+        if limit then cursor = cursor.limit(limit)
+        cursor
+          .select('_id build version product type start_time browser device platform platform_version team stage extras_key')
           .exec((err, results) ->
             if err then return reject(err)
             resolve(results)
@@ -573,15 +691,28 @@ createMcpServer = ->
       )
     Promise.all([getFrontendUrl(), resultsPromise]).then(([frontendUrl, results]) ->
       buildIds = results.map((b) -> b._id)
-      liveTestCounts(buildIds).then((countMap) ->
+      quarantineUidsFor(results).then((quarantine) ->
+        Promise.all([
+          liveTestCounts(buildIds)
+          quarantineCountsFor(results, quarantine)
+          (if opts.analysis then failureAnalysisFor(results, quarantine) else Promise.resolve({}))
+        ])
+      ).then(([countMap, quarantineMap, analysisMap]) ->
         makeLaneStat = (b) ->
           counts = countMap[b._id.toString()] or { total: 0, pass: 0, fail: 0, skip: 0, warning: 0 }
-          total   = counts.total
-          pass    = counts.pass
-          fail    = counts.fail
-          skip    = counts.skip
-          warning = counts.warning
-          {
+          q = quarantineMap[b._id.toString()] or { total: 0, pass: 0, fail: 0, skip: 0 }
+          sums = {
+            total: counts.total, pass: counts.pass, fail: counts.fail, skip: counts.skip, warning: counts.warning
+            quarantined_total: q.total, quarantined_pass: q.pass, quarantined_fail: q.fail, quarantined_skip: q.skip
+          }
+          if opts.analysis
+            a = analysisMap[b._id.toString()] or { failed_investigated: 0, failed_auto_triaged: 0, failed_unanalyzed: 0, _unanalyzed: [] }
+            sums.failed_investigated = a.failed_investigated
+            sums.failed_auto_triaged = a.failed_auto_triaged
+            sums.failed_unanalyzed = a.failed_unanalyzed
+            sums._unanalyzed = a._unanalyzed
+          rates = Scorecard.withRates(sums, opts.excludeSkipped)
+          Object.assign({
             build_number: b.build
             url: buildLaunchUrl(frontendUrl, b)
             product: b.product or ''
@@ -593,14 +724,10 @@ createMcpServer = ->
             platform: b.platform or ''
             platform_version: b.platform_version or ''
             stage: b.stage or ''
-            total: total
-            pass: pass
-            fail: fail
-            skip: skip
-            warning: warning
-            pass_rate: if total > 0 then Math.round((pass / total) * 1000) / 10 else null
+          }, rates, {
+            did_not_run: counts.total is 0
             start_time: b.start_time
-          }
+          })
 
         if grouped
           buildGroups = {}
@@ -614,60 +741,119 @@ createMcpServer = ->
           )
           cycles = buildOrder.map((bn) ->
             lanes = buildGroups[bn].map(makeLaneStat)
-            combinedTotal   = lanes.reduce(((s, l) -> s + l.total), 0)
-            combinedPass    = lanes.reduce(((s, l) -> s + l.pass), 0)
-            combinedFail    = lanes.reduce(((s, l) -> s + l.fail), 0)
-            combinedSkip    = lanes.reduce(((s, l) -> s + l.skip), 0)
-            combinedWarning = lanes.reduce(((s, l) -> s + l.warning), 0)
             {
               build_number: bn
               start_time: buildGroups[bn][buildGroups[bn].length - 1].start_time
-              combined: {
-                total: combinedTotal
-                pass: combinedPass
-                fail: combinedFail
-                skip: combinedSkip
-                warning: combinedWarning
-                pass_rate: if combinedTotal > 0 then Math.round((combinedPass / combinedTotal) * 1000) / 10 else null
-              }
+              lanes_did_not_run: lanes.filter((l) -> l.did_not_run).length
+              combined: Scorecard.sumLanes(lanes, opts.excludeSkipped)
               lanes: lanes
             }
           )
+          # a cycle belongs to the window its earliest lane started in
+          if opts.range then cycles = cycles.filter((c) -> Scorecard.startedInRange(c.start_time, opts.range))
           annotateCycleWarnings(cycles)
           FailureDigest.addLaneDeltas(cycles)
-          { content: [{ type: 'text', text: JSON.stringify({ total_cycles: cycles.length, cycles: cycles }, null, 2) }] }
+          { cycles }
         else
-          buildStats = results.map(makeLaneStat)
-          totalBuilds = buildStats.length
-          avgPassRate = if totalBuilds > 0
-            rates = buildStats.filter((b) -> b.pass_rate isnt null).map((b) -> b.pass_rate)
-            if rates.length > 0
-              sum = rates.reduce(((a, b) -> a + b), 0)
-              Math.round(sum / rates.length * 10) / 10
-            else null
-          else null
-          { content: [{ type: 'text', text: JSON.stringify({ total_builds: totalBuilds, avg_pass_rate: avgPassRate, builds: buildStats }, null, 2) }] }
+          { builds: results.map(makeLaneStat) }
       )
     )
 
+  jsonReply = (obj) -> { content: [{ type: 'text', text: JSON.stringify(obj, null, 2) }] }
+
+  # from / to are Toronto calendar days (to = that whole day); they win over since / before
+  statisticsRange = ({ since, since_hours, before, from, to }) ->
+    args = { since, since_hours, before }
+    if from then args.since = Scorecard.parseBound('from', from, false).toISOString()
+    if to   then args.before = Scorecard.parseBound('to', to, true).toISOString()
+    McpRead.timeRange(args)
+
+  countingRules = (excludeSkipped, analysis, skipIncomplete) ->
+    rules = Object.assign({}, Scorecard.COUNTING_RULES)
+    if skipIncomplete then rules.incomplete_cycles = Scorecard.INCOMPLETE_RULE
+    if analysis then rules.failure_analysis = Scorecard.ANALYSIS_RULE
+    rules.skipped = if excludeSkipped then 'Skipped tests are left out of every total and rate (exclude_skipped is true).' else 'Skipped tests are in the total and count as not passed (exclude_skipped is false).'
+    rules
+
   server.tool('get_statistics',
-    'Get pass/fail statistics for recent builds using a saved preset. Results are grouped by build cycle — each cycle shows a combined pass rate plus per-lane breakdown. Counts are computed from live test data (accurate, reflects reruns). Each lane carries previous_build_number, previous_pass_rate and pass_rate_delta (points, null when the older cycle has no such lane) against the same lane in the next older cycle; the combined line has the same. Always call list_presets first to get available preset names, then call this tool with the chosen preset name. Do NOT guess or infer a preset name — it must come from the list_presets result. Use since_hours, or since/before (ISO 8601 with offset), to keep only cycles that started in a time window.',
+    'Get pass/fail statistics for recent builds using a saved preset (or several presets, e.g. a UI one and an API one, merged). Results are grouped by build cycle: each cycle shows a combined pass rate plus per-lane breakdown. Counts are computed from live test data (accurate, reflects reruns). Every lane, cycle and period has pass_rate (raw) and pass_rate_excl_quarantine = (pass - quarantined_pass) / (total - quarantined_total), plus quarantined_total / quarantined_pass / quarantined_fail / quarantined_skip. Quarantine is the list as it is NOW (the same list the UI hides by default), not as it was at run time. This is the number of the UI with quarantine hidden. Each lane carries previous_build_number, previous_pass_rate and pass_rate_delta (points, null when the older cycle has no such lane) against the same lane in the next older cycle; the combined line has the same. A lane with no tests has did_not_run true and is left out of every total. Always call list_presets first to get available preset names, then call this tool with the chosen preset name. Do NOT guess or infer a preset name; it must come from the list_presets result. For a snapshot, leave out the dates: the latest cycles (cycles, default 3, max 10). For a past period pass from and to (dates in Toronto time, to = that whole day, no cycle cap): the result is then rolled up per day (group_by day, default when a date is given) or per Sunday to Saturday week (group_by week). A period sums the tests of all its cycles (total pass / total tests, not an average of rates) and has groups: the same sums per product + type (e.g. UI vs API). Set exclude_skipped to take skipped tests out of every total. Set summary_only to get only the combined numbers (no lanes, no groups), a much smaller answer. Set skip_incomplete to leave out runs that stopped early (a cycle where fewer than 90% of the lanes of the fullest cycle ran: a run still in progress, a lone-lane rerun): a snapshot then returns the latest complete cycles, and the skipped ones are listed in skipped_incomplete_cycles. Without it a run in progress is returned as the latest cycle with only the lanes done so far. Set include_failure_analysis to count the failing tests nobody has analyzed: every lane, cycle and period then has failed_investigated (failing tests with an investigation, by a person or an automatic triage), failed_auto_triaged (the automatic ones, a part of failed_investigated) and failed_unanalyzed (failing tests with no investigation, quarantined ones left out). Over a period failed_unanalyzed adds up the runs; failed_unanalyzed_distinct counts each test once and unanalyzed_tests lists the first 50 (uid, name, product, type, failed_in = in how many lane runs it failed). Assigned is not analyzed. Quarantine and investigations are read as they are now. The result has counting_rules that state how the numbers are counted. Use since_hours, or since/before (ISO 8601 with offset), to keep only cycles that started in a time window.',
     Object.assign({
-      preset: z.string()
-      cycles: z.number().int().min(1).max(10).optional().default(3)
+      preset: z.union([z.string(), z.array(z.string()).min(1).max(10)]).describe('Preset name from list_presets, or a list of names to merge (e.g. the UI and the API nightly)')
+      cycles: z.number().int().min(1).max(10).optional().default(3).describe('Latest cycles to read. Ignored when from or to is given.')
+      from:   z.string().optional().describe('First day, YYYY-MM-DD in Toronto time (start of that day). No cycle cap. Wins over since.')
+      to:     z.string().optional().describe('Last day, YYYY-MM-DD in Toronto time (the whole day is included). Wins over before.')
+      group_by: z.enum(['cycle', 'day', 'week']).optional().describe('cycle = one entry per build cycle (default). day = per Toronto day. week = per Sunday to Saturday week. Default is day when from or to is given.')
+      exclude_skipped: looseBoolean().optional().default(false).describe('true = skipped tests are left out of the totals and rates')
+      summary_only: looseBoolean().optional().default(false).describe('true = combined numbers only, no lanes and no groups')
+      skip_incomplete: looseBoolean().optional().default(false).describe('true = leave out runs that stopped early: a cycle where fewer than 90% of the lanes of the fullest cycle ran (a run still in progress, a lone-lane rerun). A snapshot then returns the latest complete cycles. The skipped ones are listed in skipped_incomplete_cycles.')
+      include_failure_analysis: looseBoolean().optional().default(false).describe('true = also count the failing tests with and without an investigation (failed_investigated, failed_auto_triaged, failed_unanalyzed, failed_unanalyzed_distinct and the list unanalyzed_tests). Reads every test of the runs, so it is slower on a long period.')
     }, McpRead.timeSchema),
-    ({ preset, cycles, since, since_hours, before }) ->
-      range = McpRead.timeRange({ since, since_hours, before })
-      new Promise((resolve, reject) ->
-        resolvePreset(preset, (err, q) ->
-          if err then return reject(err)
-          resolve(McpRead.applyTime(q, range))
+    ({ preset, cycles, since, since_hours, before, from, to, group_by, exclude_skipped, summary_only, skip_incomplete, include_failure_analysis }) ->
+      range = statisticsRange({ since, since_hours, before, from, to })
+      wantCycles = cycles
+      # skipping runs that stopped early needs a few more cycles to choose from (same as get_new_failures)
+      limit = if from or to then null else if skip_incomplete then Math.min(cycles + 5, 10) else cycles
+      skippedIncomplete = []
+      groupBy = group_by or (if from or to then 'day' else 'cycle')
+      presets = if Array.isArray(preset) then preset else [preset]
+      # some MCP clients send a list as text: '["a","b"]'
+      if presets.length is 1 and typeof presets[0] is 'string' and presets[0].trim().charAt(0) is '['
+        try
+          parsed = JSON.parse(presets[0])
+          if Array.isArray(parsed) and parsed.length > 0 then presets = parsed.map((n) -> String(n))
+        catch e
+          # not a list: keep it as a preset name
+      Promise.all(presets.map((name) ->
+        new Promise((resolve, reject) ->
+          resolvePreset(name, (err, q) ->
+            if err then return reject(err)
+            resolve({ lane: q, timed: McpRead.applyTime(Object.assign({}, q), range) })
+          )
+        ).then((qs) -> statisticsData(qs.timed, limit, true, { excludeSkipped: exclude_skipped, laneQuery: qs.lane, range: range, analysis: include_failure_analysis })).then((data) ->
+          data.cycles.forEach((c) -> c.preset = name)
+          if not skip_incomplete then return data.cycles
+          split = Scorecard.splitIncomplete(data.cycles)
+          kept = split.complete
+          if not (from or to) then kept = kept.slice(0, wantCycles)
+          # the change against the older cycle must compare complete cycles
+          FailureDigest.addLaneDeltas(kept)
+          split.skipped.forEach((s) -> skippedIncomplete.push(Object.assign({ preset: name }, s)))
+          kept
         )
-      ).then((query) -> statisticsFromQuery(query, cycles, true))
+      )).then((lists) ->
+        cycles = [].concat(lists...)
+        cycles.sort((a, b) -> new Date(b.start_time) - new Date(a.start_time))
+        lanes = []
+        cycles.forEach((c) -> c.lanes.forEach((l) -> lanes.push(l)))
+        out =
+          timezone: Scorecard.TIMEZONE
+          range: McpRead.describeRange(range)
+          group_by: groupBy
+          exclude_skipped: exclude_skipped
+          counting_rules: countingRules(exclude_skipped, include_failure_analysis, skip_incomplete)
+          combined: Scorecard.sumLanes(lanes, exclude_skipped)
+        if skip_incomplete then out.skipped_incomplete_cycles = skippedIncomplete
+        if include_failure_analysis
+          d = Scorecard.distinctUnanalyzed(lanes, 50)
+          out.combined.failed_unanalyzed_distinct = d.count
+          if not summary_only then out.combined.unanalyzed_tests = d.tests
+        if groupBy is 'cycle'
+          out.total_cycles = cycles.length
+          out.cycles = cycles
+        else
+          periods = Scorecard.rollup(cycles, groupBy, exclude_skipped)
+          if summary_only then periods.forEach((p) -> delete p.groups; delete p.unanalyzed_tests)
+          out.total_periods = periods.length
+          out.periods = periods
+        # the lists of tests are only used for the distinct count
+        cycles.forEach((c) -> c.lanes.forEach((l) -> delete l._unanalyzed))
+        if groupBy is 'cycle' and summary_only then cycles.forEach((c) -> delete c.lanes)
+        jsonReply(out)
+      )
   )
 
   server.tool('search_statistics',
-    'Get pass/fail statistics using explicit filters. Returns a flat list of individual builds sorted by time. Use this only when the user has provided specific, exact filter values (product, type, version, browser, device, platform, team, stage). For general requests or multi-lane presets, use list_presets + get_statistics instead. All string filters are case-insensitive. Use since_hours, or since/before (ISO 8601 with offset), to keep only builds that started in a time window.',
+    'Get pass/fail statistics using explicit filters. Returns a flat list of individual builds sorted by time. Each build has pass_rate (raw), pass_rate_excl_quarantine and the quarantined_* counts (quarantine = the list as it is now, the one the UI hides by default), and did_not_run true when it has no tests. Use this only when the user has provided specific, exact filter values (product, type, version, browser, device, platform, team, stage). For general requests or multi-lane presets, use list_presets + get_statistics instead (it also rolls up per day or week). All string filters are case-insensitive. Use from and to (dates in Toronto time, to = that whole day, no build cap), or since_hours, or since/before (ISO 8601 with offset), to keep only builds that started in a time window. Set exclude_skipped to take skipped tests out of the totals.',
     {
       product:  z.string().optional()
       type:     z.string().optional()
@@ -677,12 +863,15 @@ createMcpServer = ->
       platform: z.string().optional()
       team:     z.string().optional()
       stage:    z.string().optional()
-      builds:   z.number().int().min(1).max(50).optional().default(10)
+      builds:   z.number().int().min(1).max(50).optional().default(10).describe('Latest builds to read. Ignored when from or to is given.')
+      from:     z.string().optional().describe('First day, YYYY-MM-DD in Toronto time. No build cap.')
+      to:       z.string().optional().describe('Last day, YYYY-MM-DD in Toronto time (the whole day is included).')
+      exclude_skipped: looseBoolean().optional().default(false).describe('true = skipped tests are left out of the totals and rates')
       since:       McpRead.timeSchema.since
       since_hours: McpRead.timeSchema.since_hours
       before:      McpRead.timeSchema.before
     },
-    ({ product, type, version, browser, device, platform, team, stage, builds, since, since_hours, before }) ->
+    ({ product, type, version, browser, device, platform, team, stage, builds, from, to, exclude_skipped, since, since_hours, before }) ->
       q = {}
       if product  then q.product  = ciExact(product)
       if type     then q.type     = ciExact(type)
@@ -692,8 +881,13 @@ createMcpServer = ->
       if platform then q.platform = ciExact(platform)
       if team     then q.team     = ciExact(team)
       if stage    then q.stage    = ciExact(stage)
-      McpRead.applyTime(q, McpRead.timeRange({ since, since_hours, before }))
-      statisticsFromQuery(q, builds)
+      McpRead.applyTime(q, statisticsRange({ since, since_hours, before, from, to }))
+      statisticsData(q, (if from or to then null else builds), false, { excludeSkipped: exclude_skipped }).then((data) ->
+        buildStats = data.builds
+        rates = buildStats.filter((b) -> b.pass_rate isnt null).map((b) -> b.pass_rate)
+        avgPassRate = if rates.length > 0 then Math.round(rates.reduce(((a, b) -> a + b), 0) / rates.length * 10) / 10 else null
+        jsonReply({ total_builds: buildStats.length, avg_pass_rate: avgPassRate, counting_rules: countingRules(exclude_skipped), builds: buildStats })
+      )
   )
 
   server.tool('get_new_failures',

@@ -6,6 +6,10 @@ description: Automatically propagate triage notes across builds in UReport. Matc
 
 # Auto-Triage
 
+:::tip See it in a story
+How assignment, triage, quarantine and auto-heal fit together is walked through in [Life of a Failing Test](./failure-lifecycle).
+:::
+
 Auto-Triage automatically propagates known failure investigations to new failing tests with matching tokens, error messages, or stack traces — without any manual triage needed.
 
 ---

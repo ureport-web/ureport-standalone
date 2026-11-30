@@ -25,6 +25,9 @@ assignmentSchema = new Schema(
 	failure: { type: Schema.Types.Mixed,required: true }
 	test_url: String
 	assign_at: { type: Date, default: Date.now },
+	resolved_at: Date
+	resolved_reason: String  # why it was closed: 'triage' (the failure was triaged), or later 'pass'
+
 	assigned_by_user: Schema.Types.ObjectId
 	assigned_by_username: String
 	comments: [Schema({

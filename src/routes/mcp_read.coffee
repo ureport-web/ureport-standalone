@@ -525,25 +525,31 @@ register = (server, h) ->
 
   # quarantine ----------------------------------------------------------------
   server.tool('get_quarantined_tests',
-    'List tests quarantined in a lane (product + type, or a preset): the rule that quarantined them, when, the fail count that triggered it, the quarantine cycle, and whether the test is exempt. Use it to explain why a failing test is being ignored or to see what is currently quarantined. By default only active quarantines; set active_only false to include resolved ones (kept 90 days).',
+    'List tests quarantined in a lane (product + type, or a preset): the rule that quarantined them, when, the fail count that triggered it, the quarantine cycle, and whether the test is exempt. Use it to explain why a failing test is being ignored or to see what is currently quarantined. By default only active quarantines; set active_only false to include resolved ones (kept 90 days). A call returns at most limit (max 200) tests, newest first; total_matching is the full number and offset pages through it. The name filter (name or uid contains the text) looks at every record of the lane, not only the page.',
     {
       preset:      z.string().optional()
       product:     z.string().optional()
       type:        z.string().optional()
       active_only: z.boolean().optional().default(true)
-      name:        z.string().optional().describe('Only tests whose name contains this text')
+      name:        z.string().optional().describe('Only tests whose name or uid contains this text')
       limit:       z.number().int().min(1).max(200).optional().default(100)
+      offset:      z.number().int().min(0).optional().default(0).describe('Skip this many tests (newest first). Page through a long list with limit + offset until offset reaches total_matching.')
     },
     (args) ->
       laneQuery(args, h).then((query) ->
         unless query.product and query.type then throw new Error('product and type (or a preset) are required')
         q = { product: query.product, type: query.type }
         if args.active_only then q.is_active = true
+        # a name filter needs the names first, so it reads every record (up to 5000) and pages afterwards
         new Promise((resolve, reject) ->
-          QuarantinedTest.find(q).sort({ quarantined_at: -1 }).limit(args.limit)
+          cursor = QuarantinedTest.find(q).sort({ quarantined_at: -1 })
             .select('uid rule_name triggered_mode quarantined_at fail_snapshot build_snapshot is_active is_exempt resolved_at cycle scope').lean()
-            .exec((err, docs) -> if err then reject(err) else resolve(docs))
+          cursor = if args.name then cursor.limit(5000) else cursor.skip(args.offset).limit(args.limit)
+          cursor.exec((err, docs) -> if err then reject(err) else resolve(docs))
         ).then((docs) ->
+          countP = if args.name then Promise.resolve(null) else new Promise((resolve) -> QuarantinedTest.countDocuments(q).exec((err, n) -> resolve(if err then null else n)))
+          countP.then((count) -> { docs: docs, count: count })
+        ).then(({ docs, count }) ->
           # test names come from the newest builds of the lane
           Build.find({ product: q.product, type: q.type }).sort({ start_time: -1 }).limit(5).select('_id').lean().exec().then((builds) ->
             nameP = if docs.length is 0 or builds.length is 0 then Promise.resolve([]) else
@@ -565,8 +571,12 @@ register = (server, h) ->
                 build_snapshot: d.build_snapshot
                 scope: compactScope(d.scope)
               )
-              if args.name then items = items.filter((i) -> i.name and ciContains(args.name).test(i.name))
-              reply({ total: items.length, tests: items })
+              totalMatching = count
+              if args.name
+                items = items.filter((i) -> (i.name and ciContains(args.name).test(i.name)) or ciContains(args.name).test(i.uid))
+                totalMatching = items.length
+                items = items.slice(args.offset, args.offset + args.limit)
+              reply({ total: items.length, total_matching: totalMatching, offset: args.offset, tests: items })
             )
           )
         )

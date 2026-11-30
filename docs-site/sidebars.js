@@ -15,6 +15,7 @@ const sidebars = {
         'installation',
         'getting-started',
         'test-analysis',
+        'failure-lifecycle',
         'insights',
         'dashboards',
         'quarantine',

@@ -6,6 +6,10 @@ description: Assign failing tests to team members in UReport. Track ownership, s
 
 # Assignment
 
+:::tip See it in a story
+How assignment, triage, quarantine and auto-heal fit together is walked through in [Life of a Failing Test](./failure-lifecycle).
+:::
+
 Assignment lets you assign failing tests to team members directly from the test list. Assignees receive an email notification, and you can send follow-up reminders when tests remain unresolved.
 
 :::warning Email Required
@@ -21,7 +25,7 @@ When a test fails, you can assign it to a specific user with a note tied to the 
 **Key properties:**
 - One assignment per test per failure — creating a new assignment for the same test+failure updates the existing one instead of duplicating
 - Assignments are scoped to a product lane (`product` + `type`)
-- State is either `OPEN` or `CLOSE` — closing an assignment does not send a refund or notification
+- State is `OPEN`, `CLOSE` (unassigned by hand) or `RESOLVED` (closed because the failure was triaged) — closing an assignment does not send a refund or notification
 - No TTL — assignments persist until manually closed or the test is re-assigned
 
 ---
@@ -58,6 +62,12 @@ Assignments are linked to a failure by signature, not just by test UID. When tes
 Normalization strips variable Playwright call-log retry counts (`\d+ ×`) so that `335 × waiting` and `336 × waiting` are treated as identical. This ensures assignments survive across builds where the retry count fluctuates.
 
 If none of the three match, the assignment is not shown on the test — it was for a different failure.
+
+---
+
+## Closed by triage
+
+When a test is triaged, its open assignment is closed (`state: RESOLVED`, `resolved_reason: triage`) if the triage is for the **same failure** the assignment was made for: the same failure token, or the same error message when there is no token. The server does this for every manual triage, whether it comes from the Launches page or from the API, and whoever made it. Auto-triage does not close assignments. See [Life of a Failing Test](./failure-lifecycle#what-closes-an-assignment).
 
 ---
 
@@ -160,7 +170,7 @@ If an open assignment already exists for the same `uid` + `product` + `type` wit
 | `user` | ObjectId | Assignee user ID |
 | `username` | String | Assignee username |
 | `uid` | String | Test UID — indexed |
-| `state` | String | `OPEN` or `CLOSE`, default `OPEN` |
+| `state` | String | `OPEN`, `CLOSE` or `RESOLVED`, default `OPEN` |
 | `failure` | Mixed | `{ token, stack_trace, error_message }` |
 | `test_url` | String | Optional link to test detail |
 | `assign_at` | Date | Assignment timestamp, default now |

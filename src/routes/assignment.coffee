@@ -124,7 +124,7 @@ router.put '/resolve/bulk', requireRole('admin', 'operator'), (req, res, next) -
 
   Assignment.updateMany(
     { _id: { $in: req.body.ids }, state: 'OPEN' },
-    { state: 'RESOLVED' }
+    { state: 'RESOLVED', resolved_at: new Date(), resolved_reason: 'triage' }
   ).exec (err, result) ->
     if err then return next(err)
     res.json { resolved: result.nModified or result.modifiedCount or 0 }
