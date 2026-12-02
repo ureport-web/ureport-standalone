@@ -6030,7 +6030,7 @@
             }
           },
           "400": {
-            "description": "assignments missing/empty or more than 50",
+            "description": "assignments missing/empty, more than 50, or a username that matches no user",
             "content": {
               "application/json": {
                 "schema": {
@@ -6353,7 +6353,7 @@
           "Assignment"
         ],
         "summary": "Create an assignment (appends to an existing OPEN one for the same failure)",
-        "description": "Requires createAny assignment (operator or admin). assigned_by_user/username are set from the caller. Sends an assignment email and audits.",
+        "description": "Requires createAny assignment (operator or admin). assigned_by_user/username are set from the caller. If only username is sent, the user id is looked up from it. Sends an assignment email and audits.",
         "responses": {
           "200": {
             "description": "Created or updated assignment",
@@ -6366,7 +6366,7 @@
             }
           },
           "400": {
-            "description": "user/username missing, or product/type/uid missing",
+            "description": "user/username missing, username that matches no user, or product/type/uid missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -6957,7 +6957,7 @@
           "QuarantinedTest"
         ],
         "summary": "Resolve a quarantined test",
-        "description": "Requires authentication. Sets is_active=false and resolved_at=now (server side) and records a history entry. No role check beyond authentication.",
+        "description": "Requires authentication. Sets is_active=false and resolved_at=now (server side) and records a history entry. Restricted to role admin.",
         "parameters": [
           {
             "name": "id",
@@ -6976,6 +6976,21 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/QuarantinedTest"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller is not an admin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
                 }
               }
             }
@@ -21254,7 +21269,7 @@
           "Auto-Triage"
         ],
         "summary": "Match failing tests against existing investigations and optionally create auto-triage records",
-        "description": "Matches the supplied failing tests against recent investigations (source pool) of the same product/type. Match priority per test: token, then exact error message, then stack trace. Tests already covered by a valid investigation are skipped. Requires auto_triage_settings.enabled for the product/type. With dryRun (the default) nothing is written; with dryRun=false, an auto-triage InvestigatedTest document is upserted per match (keyed by uid + product + type + is_auto_triaged). Token matches and promoted uids get ttl -1 (permanent); other matches get auto_triage_settings.ttl_days (default 5). Source investigations older than auto_triage_settings.max_source_age_days (default 30) are ignored; fuzzy-match sources (similarity != 100) and expired auto-triage sources are skipped. If auto_triage_settings.scope_filter.relations is set, only tests whose relations match the filter are considered. The same logic also runs automatically on build completion (non-dry-run).",
+        "description": "Matches the supplied failing tests against recent manual investigations (source pool) of the same product/type. Auto-triage records are never sources. Match priority per test: token, then exact error message, then stack trace. Tests already covered by a valid investigation are skipped. Requires auto_triage_settings.enabled for the product/type. With dryRun (the default) nothing is written; with dryRun=false, an auto-triage InvestigatedTest document is upserted per match (keyed by uid + product + type + is_auto_triaged). Token matches and promoted uids get ttl -1 (no review period, but never for ever: the record stops covering its test once it is older than max_source_age_days); other matches get auto_triage_settings.ttl_days (default 5). Source investigations older than auto_triage_settings.max_source_age_days (default 30) are ignored; fuzzy-match sources (similarity != 100) are skipped. If auto_triage_settings.scope_filter.relations is set, only tests whose relations match the filter are considered. The same logic also runs automatically on build completion (non-dry-run).",
         "parameters": [
           {
             "name": "dryRun",
@@ -21338,7 +21353,7 @@
                       "properties": {
                         "sourcesLoaded": {
                           "type": "integer",
-                          "description": "Number of valid (non-expired) source investigations."
+                          "description": "Number of source investigations used (manual triages within the source age limit; auto-triage records are never sources)."
                         },
                         "mapSizes": {
                           "type": "object",
@@ -21453,7 +21468,265 @@
                       "type": "string"
                     },
                     "default": [],
-                    "description": "Test uids whose created auto-triage record should be permanent (ttl -1) even if not a token match. Only applies when dryRun=false."
+                    "description": "Test uids whose created auto-triage record should be promoted (ttl -1: no review period, kept only while within the lane source age limit) even if not a token match. Only applies when dryRun=false."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/setting/notification/dry-run": {
+      "post": {
+        "tags": [
+          "Notifications"
+        ],
+        "summary": "Dry run a notification rule against the latest finished builds of a lane",
+        "description": "Admin only. Answers \"would this rule have sent an email?\" for the latest finished builds (end_time set) of the product/type that the rule scope covers, newest first (the newest 300 builds are looked through; newer builds of other variants are only counted in otherScope), and sends nothing. The rule comes in the body, so an unsaved rule can be tried first. It uses the same matching code as a real send: the rule scope, statuses (default FAIL), name/UID pattern, relation conditions, and the lane\\'s active quarantined tests are left out. Differences from a real send: a real send only looks at tests stored since the build\\'s previous status calculation (prev_end_time), but every calculation moves that point, so the dry run looks at all tests of the build; quarantine is read as it is now, not as it was when the build finished; and at most 50 matching tests are counted per build (truncated is true when there are more). Recipients are checked too: users without an email address and ids that no longer exist would receive nothing.",
+        "responses": {
+          "200": {
+            "description": "Result per build.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "product": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    },
+                    "checked": {
+                      "type": "integer",
+                      "description": "Builds checked."
+                    },
+                    "otherScope": {
+                      "type": "integer",
+                      "description": "Newer builds of the lane skipped because the rule scope does not cover them (other browser, stage, team, ...)."
+                    },
+                    "firedBuilds": {
+                      "type": "integer",
+                      "description": "Builds where the rule would have sent an email."
+                    },
+                    "recipients": {
+                      "type": "object",
+                      "properties": {
+                        "total": {
+                          "type": "integer"
+                        },
+                        "missingEmail": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "description": "Usernames of recipients with no email address."
+                        },
+                        "unknown": {
+                          "type": "integer",
+                          "description": "Recipient ids that match no user."
+                        }
+                      }
+                    },
+                    "builds": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "buildId": {
+                            "type": "string"
+                          },
+                          "variant": {
+                            "type": "string",
+                            "description": "What tells the build apart within the lane, e.g. \"browser: chrome, stage: staging\". Empty when the build has no variant fields."
+                          },
+                          "build": {
+                            "type": "integer",
+                            "description": "Build number."
+                          },
+                          "endTime": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "wouldFire": {
+                            "type": "boolean"
+                          },
+                          "skipped": {
+                            "type": "string",
+                            "nullable": true,
+                            "enum": [
+                              "scope",
+                              "relations"
+                            ],
+                            "description": "Why nothing matched: the rule scope is for other builds, or no test has the relation conditions. null when the rule was checked against the tests."
+                          },
+                          "matched": {
+                            "type": "integer",
+                            "description": "Matching tests, counted up to 50."
+                          },
+                          "withStatus": {
+                            "type": "integer",
+                            "description": "Only when nothing matched and the rule was checked against the tests: tests of the build with the rule statuses."
+                          },
+                          "quarantined": {
+                            "type": "integer",
+                            "description": "Only when nothing matched: how many of withStatus are quarantined now."
+                          },
+                          "truncated": {
+                            "type": "boolean",
+                            "description": "True when more than 50 tests match."
+                          },
+                          "tests": {
+                            "type": "array",
+                            "description": "First 5 matching tests.",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "uid": {
+                                  "type": "string"
+                                },
+                                "name": {
+                                  "type": "string"
+                                },
+                                "status": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error. Messages: \"product and type are required\"; \"rule is required\"; \"Invalid regular expression in the name/UID filter\".",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated."
+          },
+          "403": {
+            "description": "Not an admin."
+          },
+          "500": {
+            "description": "Database error: \"Dry run failed\".",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "product",
+                  "type",
+                  "rule"
+                ],
+                "properties": {
+                  "product": {
+                    "type": "string",
+                    "example": "my-product"
+                  },
+                  "type": {
+                    "type": "string",
+                    "example": "e2e"
+                  },
+                  "rule": {
+                    "type": "object",
+                    "description": "A notification rule, in the shape saved in the lane settings (name and enabled are not needed).",
+                    "properties": {
+                      "recipients": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "User ids."
+                      },
+                      "scope": {
+                        "type": "object",
+                        "description": "Build fields the rule is limited to (version, team, browser, device, platform, platform_version, stage, extras). Blank or missing matches every build of the lane."
+                      },
+                      "filter": {
+                        "type": "object",
+                        "properties": {
+                          "statuses": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "default": [
+                              "FAIL"
+                            ]
+                          },
+                          "search": {
+                            "type": "string",
+                            "description": "Case-insensitive regular expression on test uid or name."
+                          },
+                          "logic": {
+                            "type": "string",
+                            "enum": [
+                              "AND",
+                              "OR"
+                            ],
+                            "default": "AND"
+                          },
+                          "relations": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "example": "tags"
+                                },
+                                "values": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "builds": {
+                    "type": "integer",
+                    "default": 10,
+                    "minimum": 1,
+                    "maximum": 30,
+                    "description": "How many of the latest finished builds covered by the rule scope to check. Anything above 30 is cut to 30; a missing or invalid value is 10."
                   }
                 }
               }

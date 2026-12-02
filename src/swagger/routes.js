@@ -2748,7 +2748,7 @@ router.post('/assignment/bulk', (req, res) => {
       content: { 'application/json': { schema: { type: 'object', required: ['assignments'], properties: { assignments: { type: 'array', items: { type: 'object', required: ['uid', 'product', 'type'], properties: { uid: { type: 'string' }, product: { type: 'string' }, type: { type: 'string' }, user: { type: 'string', description: 'User _id' }, username: { type: 'string' }, failure: { type: 'object' }, test_url: { type: 'string' } } } } } } } }
     }
     #swagger.responses[200] = { description: 'Result counts', content: { 'application/json': { schema: { type: 'object', properties: { created: { type: 'integer' }, updated: { type: 'integer' }, total: { type: 'integer' } } } } } }
-    #swagger.responses[400] = { description: 'assignments missing/empty or more than 50', content: { 'application/json': { schema: { type: 'object', properties: { error: { type: 'string' } } } } } }
+    #swagger.responses[400] = { description: 'assignments missing/empty, more than 50, or a username that matches no user', content: { 'application/json': { schema: { type: 'object', properties: { error: { type: 'string' } } } } } }
     #swagger.responses[403] = { description: 'Forbidden (insufficient role)', content: { 'application/json': { schema: { type: 'object', properties: { error: { type: 'string' } } } } } }
   */
 });
@@ -2801,13 +2801,13 @@ router.post('/assignment', (req, res) => {
   /*
     #swagger.tags = ['Assignment']
     #swagger.summary = 'Create an assignment (appends to an existing OPEN one for the same failure)'
-    #swagger.description = 'Requires createAny assignment (operator or admin). assigned_by_user/username are set from the caller. Sends an assignment email and audits.'
+    #swagger.description = 'Requires createAny assignment (operator or admin). assigned_by_user/username are set from the caller. If only username is sent, the user id is looked up from it. Sends an assignment email and audits.'
     #swagger.requestBody = {
       required: true,
       content: { 'application/json': { schema: { type: 'object', required: ['product', 'type', 'uid', 'failure'], properties: { product: { type: 'string' }, type: { type: 'string' }, uid: { type: 'string' }, user: { type: 'string', description: 'User _id; user or username required' }, username: { type: 'string' }, state: { type: 'string', default: 'OPEN' }, failure: { type: 'object' }, test_url: { type: 'string' }, comments: { type: 'array', items: { type: 'object' } } } } } }
     }
     #swagger.responses[200] = { description: 'Created or updated assignment', content: { 'application/json': { schema: { $ref: '#/components/schemas/Assignment' } } } }
-    #swagger.responses[400] = { description: 'user/username missing, or product/type/uid missing', content: { 'application/json': { schema: { type: 'object', properties: { error: { type: 'string' } } } } } }
+    #swagger.responses[400] = { description: 'user/username missing, username that matches no user, or product/type/uid missing', content: { 'application/json': { schema: { type: 'object', properties: { error: { type: 'string' } } } } } }
     #swagger.responses[403] = { description: 'Forbidden (insufficient role)', content: { 'application/json': { schema: { type: 'object', properties: { error: { type: 'string' } } } } } }
   */
 });
@@ -3006,7 +3006,7 @@ router.put('/quarantine/{id}', (req, res) => {
   /*
     #swagger.tags = ['QuarantinedTest']
     #swagger.summary = 'Resolve a quarantined test'
-    #swagger.description = 'Requires authentication. Sets is_active=false and resolved_at=now (server side) and records a history entry. No role check beyond authentication.'
+    #swagger.description = 'Requires authentication. Sets is_active=false and resolved_at=now (server side) and records a history entry. Restricted to role admin.'
     #swagger.parameters['id'] = {
       in: 'path',
       required: true,
@@ -3033,6 +3033,12 @@ router.put('/quarantine/{id}', (req, res) => {
       description: 'Updated record',
       content: {
         'application/json': { schema: { '$ref': '#/components/schemas/QuarantinedTest' } }
+      }
+    }
+    #swagger.responses[403] = {
+      description: 'Caller is not an admin',
+      content: {
+        'application/json': { schema: { type: 'object', properties: { error: { type: 'string' } } } }
       }
     }
     #swagger.responses[404] = {

@@ -1,12 +1,20 @@
 ---
 sidebar_position: 4
 title: Test Analysis
-description: Explore and triage test failures in UReport's Launches view. Covers List, Tree, and Timeline views, filtering, triage workflow, compare mode, and AI analysis.
+description: Explore and triage test failures in UReport's Launches view. Covers the List, Tree, Timeline and Summary views, filtering, triage, outages, bulk actions, compare mode, reports and export.
 ---
 
 # Test Analysis
 
 The Test Analysis (Launches) page is the primary workspace for reviewing and triaging test results. It provides flexible view modes, deep filtering, per-test detail, and triage workflows.
+
+**What problem does it solve?** After a nightly run you may have hundreds of failures from a handful of root causes. This page lets you see the whole build, cut it down to the failures that matter, record why each one fails (triage), hand it to someone ([assignment](./assignment.md)), and leave known noise out of the numbers ([quarantine](./quarantine.md)). For how these tools fit together, read [Life of a Failing Test](./failure-lifecycle.md).
+
+## Opening Launches
+
+Open **Launches** from the main menu. With no [product lane](./getting-started.md#product-lanes) chosen, the page shows a table of recent builds; click a build (or pick lanes in the product-lane selector, including a saved [preset](./administration.md#presets)) to open its tests. You can load several lanes at once. The lane chip in the header shows the lane, and a "N lanes" button lists the lanes when more than one is loaded.
+
+**Example:** open `checkout-service / nightly-regression`, add `checkout-service / smoke` from the lane selector, and both lanes load side by side in one list.
 
 ---
 
@@ -14,36 +22,41 @@ The Test Analysis (Launches) page is the primary workspace for reviewing and tri
 
 ### View Modes
 
-Three view modes are available via the toolbar's view selector buttons. The active mode is remembered per session.
+Four view modes are available from the view selector at the right of the toolbar. The page opens in List view.
 
 | Mode | Description |
 |---|---|
-| **List View** | Default flat table of all tests. Supports grouping, sorting, pagination, and inline actions. |
-| **Tree View** | Tests organised by folder hierarchy. Click a folder for a summary; click a test to open the detail panel. |
-| **Timeline View** | Tests plotted on a horizontal time axis sorted by execution time. Useful for spotting slow tests and parallelism gaps. |
+| **List** | Default flat list of all tests. Supports grouping, sorting, and inline actions. |
+| **Tree** | Tests organised by folder hierarchy. Click a folder for a summary; click a test to open the detail panel. |
+| **Timeline** | Tests plotted on a horizontal time axis sorted by execution time. Useful for spotting slow tests and parallelism gaps. |
+| **Summary** | A stand-up view of the failures of every loaded lane. See [Summary View](#summary-view). |
 
 ### Filtering Tests
 
 The toolbar above the test list provides layered filtering:
 
-**1. Status Filter** — Click status badges (PASS, FAIL, SKIP, etc.) to show or hide tests. Multiple statuses can be active at once.
+**1. Status Filter** — Click the status icons next to the display-settings button to show or hide tests. The options are Pass, Fail, Skip, Triaged, Outage and Rerun (hover an icon for its name). Several can be active at once. You can choose which statuses are selected when the page loads in **Preferences → Default Status**.
 
-**2. Search** — Type in the search box to instantly filter by test name. Matches anywhere in the name.
+**2. Search** — Type in the **Search tests...** box to filter instantly. It is case-insensitive and matches the test name, the test UID or the status text.
 
-**3. Filters Panel** — Click the Filters button to open:
-- **Show Pinned Only** — restrict list to your pinned tests
-- **Quarantined Tests** — show all / hide quarantined / show only quarantined
-- **Execution Speed** — filter by Fast / Medium / Slow / Very Slow categories (see Performance section for thresholds)
+**3. Filters Panel** — Click the funnel button. Sections appear only when they apply to the loaded tests:
+- **Show Pinned Only** — restrict the list to your pinned tests
+- **Assigned To** — No Filter / Me / Unassigned, plus an "Others..." dropdown to pick another assignee (shown when some test is assigned)
+- **Quarantined Tests** — *Not Quarantined* (default), *Quarantined Only*, or *Both* (shown when the lane has quarantined tests). See [Quarantine](./quarantine.md).
+- **Agent** — filter by [auto-heal](./auto-heal.md) state (Current, Active, Completed, Historical, Excluded, plus a "More filters..." dropdown for statuses such as Queued, Running, Bug Confirmed, Flaky) and by your own auto reruns. Shown when the lane has heal signals or reruns.
+- **Execution Speed** — filter by Fast / Medium / Slow / Very Slow (and N/A when a test has no duration). See [Performance](#performance).
 
-**4. Relation Filters** — If relation attributes are configured, a Relation Filters row appears below the search bar. Each attribute (component, team, tag, custom) supports multi-select.
+**4. Relation Filters** — If relation attributes are configured, a **Relations** button appears next to the search box and opens one multi-select per attribute (component, team, tag, custom).
 
-**5. Saved Filters** — Save the current filter combination as a named favourite with the star button. Apply saved filters with the bookmark button.
+**5. Saved Filters** — Save the current filter combination as a named favourite with the star button (it is disabled when no filter is set). Apply a saved filter with the bookmark button, which appears once you have saved one. You can also manage them in **Preferences → Saved Filters**.
 
-Active filters are shown as removable tags in the toolbar info bar. Click the × on any tag to clear that filter.
+Active filters are shown as removable tags in the toolbar info bar, which also shows "N filtered of M tests". Click the × on a tag to clear that filter, or **Clear all**.
+
+**Tip:** to see only what needs a person today, combine *Fail* in the status filter, *Assigned To → Unassigned* and *Quarantined → Not Quarantined*.
 
 ### Group By
 
-Open Display Settings and expand the **Group By** section (List view only):
+Open **Display Settings** (the sliders button at the left of the toolbar) and scroll to the **Group By** section (List view only):
 
 | Mode | Description |
 |---|---|
@@ -52,8 +65,9 @@ Open Display Settings and expand the **Group By** section (List view only):
 | **Triage Tracking Number** | Groups triaged tests by their linked ticket number (e.g. JIRA-1234). Unlinked failures are omitted. |
 | **Triage Creation Date** | Groups triaged tests by the calendar date the triage entry was created. |
 | **Triage Issue Type** | Groups triaged tests by issue type (Defect, Automation Issue, or custom types). |
+| **Assignee** | Groups failing tests by their assignee. Unassigned tests go in a group at the end. |
 
-Groups are sorted by member count (largest first). Expand or collapse each group with the accordion.
+Groups are sorted by member count (largest first). Expand or collapse each group with the accordion. The Summary view has its own **Group by** (Lane, Component, Team, Tag, Assignment, Path, None).
 
 ### Display Settings
 
@@ -61,22 +75,62 @@ The Display Settings popover controls how the test list looks:
 
 | Setting | Options |
 |---|---|
-| **History Display Mode** | Bar (compact pass-rate bar above test name), Icons (row of status icons, most recent first), None (hidden) |
-| **Sort Order** | Name A-Z, Name Z-A, Last Executed (default), First Executed |
-| **Columns** | Toggle: Full Test Name, Start Time, Browser, Device, Product Lane Indicator, Relations, Test Actions |
+| **History** | Icons (default; a row of past run statuses), Bar (compact pass-rate bar above the test name), None (hidden). When not None, **Past runs shown** lets you pick 5, 10, 15 or 20 (default 5). |
+| **Sort** | Name A-Z (default), Name Z-A, Last Executed, First Executed |
+| **Columns** | Toggle: Full Test Name, Start Time, Browser, Device, Product Lane Indicator, Speed Indicator, Relations, Test Actions |
 
 ### Header Action Buttons
 
-| Button | Description |
+The buttons at the top right of the launch header show only an icon; hover for the name.
+
+| Button (tooltip) | Description |
 |---|---|
-| **Refresh Cache** | (Admin only) Invalidates the server-side result cache for this build and reloads test data. |
-| **Notification Rules** | Configure email notifications triggered by this build's results. |
-| **Quarantine Rules** | Manage automatic quarantine rules that suppress known-flaky tests. |
-| **Auto Triage** | Open the Auto Triage panel to bulk-apply triage entries across builds. |
-| **Bulk AI Prompt** | Copy a structured AI prompt containing all current failing tests (grouped by error) for pasting into an AI chat tool. |
-| **Export CSV** | Export the currently visible test list to CSV. Requires an upgraded licence. |
-| **Report** | Generate a PDF or text summary of the current build state. See [Launches Report](#launches-report). |
-| **Preferences** | Per-user display preferences for the Launches page. |
+| **Refresh Test Cache** | Rebuilds the server-side test cache for the builds on screen (up to 50) and reloads the page. Admin only: other roles get a permission error. |
+| **Notification Rules** | Configure email [notifications](./notifications.md) for this lane. Disabled unless your licence includes notifications. |
+| **Quarantine Rules** | Manage the automatic [quarantine](./quarantine.md) rules that hide known-flaky tests. |
+| **Auto Triage** | Open the [Auto-Triage](./auto-triage.md) panel to preview and apply triage matches. |
+| **Copy AI prompt** (wand icon) | Builds a structured prompt of the currently filtered FAIL and RERUN_FAIL tests, grouped by error message, to paste into any AI chat. Disabled when there are no failing tests. |
+| **Export options** | Menu with **Export as CSV**, **Latest Build Report (PDF)**, **Build History Report (PDF)**, **Copy for Slack** and **Copy for Teams**. All entries need a licence that includes export. See [Launches Report](#launches-report) and [CSV Export](#csv-export). |
+| **Preferences** | Per-user preferences: **Default Status** (statuses selected on load) and **Saved Filters**. |
+| **Help & Tour** | A guided page tour and a legend of the icons. |
+
+The header also has a **Builds History** button (switch to an earlier build of the lane) and the **Compare** toggle (see [Comparison](#comparison)).
+
+---
+
+## Summary View
+
+The **Summary** view answers "what needs a human right now?" for every loaded lane at once. It ignores the status filter and lists the failures that other filters would hide, so the numbers match the Slack and Teams texts.
+
+At the top are chips for the whole selection: pass rate with its change from the previous run, failing count, and:
+
+| Chip | Meaning |
+|---|---|
+| **need attention** | Failing with no owner, no triage, no quarantine and no active heal |
+| **new** | Failing now, passed in the previous run |
+| **still failing** | Also failed in the previous run |
+| **chronic** | Failing for 10 or more runs |
+| **flaky** | Pass and fail alternate across recent runs |
+| **stale** | Assigned or triaged, yet failing for 5 or more runs |
+| **missing / added** | Ran in the previous run but not this one, or the reverse |
+| **quarantined** | Parked on purpose; not counted as failing |
+
+Owner chips show who holds how many failures. Use **Group by** (Lane, Component, Team, Tag, Assignment, Path, None; a grouping appears only when some failing test has a value for it). Inside a group, failures that share an error message are clustered, so one root cause is one line. **Copy as text** copies the same summary as plain text.
+
+**Example:** `nightly-regression` has 42 failures but 3 clusters. The top cluster, `Timeout waiting for #pay-button` (31 tests), is the one to triage first; triaging it once covers the other 30 when you tick **similar tests** in the Triage dialog.
+
+---
+
+## Bulk Actions
+
+Click the **Select** button (checklist icon, List and Summary views only) to enter selection mode. Only failing tests can be ticked. A bar appears at the bottom with:
+
+- **Assign (N)** — see [Assignment](./assignment.md#bulk-assignment)
+- **Triage (N)** — admin and operator only. Opens **Triage Tests** where you pick one issue type and one tracking ticket for all selected tests. Passed tests, tests that are already triaged and tests with no failure message are skipped (the button shows how many qualify).
+- **Unassign (N)** — shown when some selected tests are assigned
+- **Clear**
+
+At most 50 tests are sent per request.
 
 ---
 
@@ -84,48 +138,59 @@ The Display Settings popover controls how the test list looks:
 
 Click any test row to open the detail panel. The page switches to a split-view layout: the test list shrinks to the left and the detail panel opens on the right. Drag the divider to resize. Click × (top-right) to close.
 
+The panel header repeats the test's history and status, the tracking-ticket link (when triaged), and, when you have a run configuration, a **Quick Run** terminal button that copies a ready-to-run command.
+
 ### Action Menu
 
-The ⋮ button opens a context menu (also accessible by right-clicking a test row). Available actions depend on the test's status and your role:
+The ⋮ button in the panel header opens a context menu (also opened by clicking the status icon, or by right-clicking a test row in the list). Available actions depend on the test's status and your role. Viewers see only Pin.
 
-| Action | Description |
-|---|---|
-| **Set as pass manually** | Overrides status of a failing test to PASS. Admin and operator only. |
-| **Triage (Link as Investigated)** | Opens the Triage dialog. Sub-menu lists configured issue types. |
-| **Link as Outage** | Links the test to a broader outage incident. |
-| **Link as Custom State** | Links to an admin-configured custom state. Only appears when custom states are configured. |
-| **Remove Triage / Remove Outage** | Clears the existing triage or outage entry. |
-| **Assign Test** | Assigns the failing test to a specific user for investigation. |
-| **Snooze Quarantine** | Temporarily removes the test from quarantine without permanently exempting it. |
-| **Pin Test** | Pins the test to the top of your personal view. Toggle to unpin. |
+| Action | Who and when | Description |
+|---|---|---|
+| **Set as pass manually** | Admin or operator, failing test | Overrides the status of a failing test to a rerun pass. A rerun-pass test shows **Set back to old status** to undo it. |
+| **Triage (Link as Investigated)** | Admin or operator, failing test | Opens the Triage dialog. The sub-menu lists the lane's issue types. |
+| **Link as Outage** | Admin or operator, failing test | Links the test to an outage. See [Link as Outage](#link-as-outage). |
+| **Link as Custom State** | Admin or operator, failing test | Only appears when the lane has custom states. |
+| **Remove Triage / Remove Outage** | Any triaged test | Clears the existing triage or outage entry. |
+| **Assign Test / Unassign Test** | Admin or operator. Assign appears on failing tests only | Opens a dialog to assign to yourself or another user. See [Assignment](./assignment.md). |
+| **Snooze Quarantine** | Admin or operator, quarantined test | Resolves the quarantine. If the test keeps failing, the rule can quarantine it again. |
+| **Exempt from Quarantine** | Admin or operator, quarantined test | Excludes the test from all quarantine rules. See [Resolve vs Exempt](./quarantine.md#resolve-vs-exempt). |
+| **Pin Test / Unpin Test** | Everyone | Pins the test for you personally. |
 
 ### Panel Tabs
 
-Up to six tabs are available, some conditional:
+Up to seven tabs are available, some conditional:
 
 | Tab | When visible | Contents |
 |---|---|---|
 | **Comparison** | Only when Compare Mode is active | Side-by-side lane status cards and step comparison |
 | **Overview** | Always | Triage info, error message, stack trace, AI analysis, test metadata, basic timing |
 | **Steps** | Always | Structured steps — Setup, Body, Teardown — with search and rerun comparison |
-| **Run** | Always | Command to re-run this specific test locally |
+| **Run** | Always | A command to re-run this specific test locally, built from the framework presets an admin configures in **Settings → General → Run Frameworks** |
 | **Analytics** | Always | Full run history (last 6 months) with pass-rate stats and duration trend chart |
-| **Triage History** | Only when the test has been triaged before | Chronological table of past triage entries |
+| **Triage History** | Only when the test has been triaged before | Table of past triage entries: tracking ticket, caused-by, when, and the failure message |
+| **Auto Heal** | Only when an agent is connected, or the test has heal signals | Signal history of [auto-heal](./auto-heal.md) for this test |
 
 ### Overview Tab
 
 From top to bottom:
 
-1. **Triage Banner** (if triaged) — Issue type badge, cause, tracking number. If auto-triaged, shows the match strategy (token / exact / stack) and TTL (or ∞ for permanent). Includes impact counts — how many other tests matched this triage this week and all time.
-2. **Assignment Banner** (if assigned) — Shows which user has been assigned to investigate.
-3. **Quarantine Banner** (if quarantined) — Shows rule name, date quarantine started, and the failure ratio (fail count / total builds) that triggered it.
-4. **Error Information** (failing tests only) — Two-column layout:
+1. **Triage Banner** (if triaged) — "Triaged test", issue-type badge, who triaged it and when, tracking-ticket link. If the triage was copied by [auto-triage](./auto-triage.md), the banner shows **Auto-triaged**, the match strategy (token / exact / stack), the source test, and either "Expires in N day(s)" or "Promoted" (no review period), with **Promote** (skip the review period) and **Undo** buttons. It also shows impact counts: how many other tests matched this triage this week and in total, with a list.
+2. **Assignment Banner** (if assigned) — "Assigned to *user* since *date* by *assigner*".
+3. **Auto-heal exclusion banner** (if an [exclusion rule](./auto-heal.md#exclusion-rules) covers the test) — the rule, lanes and reason.
+4. **Quarantine Banner** (if quarantined) — rule name, what triggered it, start date and the failure ratio (failed builds / builds in the window). When the test has been quarantined more than once, a history of cycles can be expanded.
+5. **Actions bar** — **AI** (Analyze with AI, Copy prompt) and **Agent** buttons (Auto rerun, Auto heal, Exclude from auto-heal) when they apply to you. See the notes below.
+6. **Error Information** (failing tests only):
    - Error Message with copy button
    - Stack Trace Preview (first 200 characters) with copy button
-   - AI Root Cause Analysis — click Analyze with AI for root-cause category, flakiness signal, confidence %, What Failed, Why, Suggested Fix. Use Copy Prompt to paste the structured prompt into any AI chat.
-   - Full Stack Trace (scrollable)
-5. **Test Metadata** — Environment badges (browser, device, platform, stage, version) and Quick Information (custom key/value fields from reporter, each with copy button).
-6. **Basic Information** — Start Time, End Time, Duration, Description (if any), Path, File.
+   - AI Root Cause Analysis — shows the root-cause category, flakiness signal, confidence %, What Failed, Why and Suggested Fix, and whether the answer is cached or was applied to sibling tests
+7. **Full Stack Trace** — scrollable, with copy button.
+8. **Test Metadata** — Lane, environment badges (browser, device, platform, stage, version) and **Quick Information** (custom key/value fields from the reporter, each with a copy button; URLs become links).
+9. **Basic Information** — Start Time, End Time, Duration, Description (if any), Path, File.
+10. **Build Configuration** — shown when the build carries configuration data.
+
+**AI buttons.** *Analyze with AI* and *Copy prompt* appear only when an AI provider is configured and you are an admin or operator on a licence that includes auto-triage. *Copy prompt* copies the structured prompt to paste into any AI chat. See [AI Analysis](./ai-analysis.md).
+
+**Agent buttons.** *Auto rerun* reruns the test on your own [agent](./ureport-agent.md) and shows the result and output next to the original failure. *Auto heal* triggers [auto-heal](./auto-heal.md). *Exclude from auto-heal* stops auto-heal opening signals for this test.
 
 ### Steps Tab
 
@@ -168,19 +233,21 @@ Use the `payload-toggle` class to add a click-to-expand section. The element imm
 
 ## Triage
 
-Triage (also called "Link as Investigated") associates a failing test with a known issue. Once triaged, a test shows a triage badge in the test list and Overview tab. Triage entries propagate to matching tests across builds — triage once per root cause.
+Triage (also called "Link as Investigated") associates a failing test with a known issue: why it fails and which ticket owns it. Once triaged, a test shows a triage badge in the test list and Overview tab. A triage entry applies to later failures that match it (same failure message, or token and stack trace, depending on the strategy below), so you triage once per root cause. A triaged test is still not counted as passed. Triage closes the test's open [assignment](./assignment.md#closed-by-triage) for the same failure, and [auto-triage](./auto-triage.md) can copy it to other tests.
+
+**Example:** 31 tests fail with `Timeout waiting for #pay-button`. Triage one as *Defect* with ticket `CHK-482`, tick the similar tests in the dialog, and all 31 carry the badge. Tomorrow's failures with the same message are matched automatically.
 
 ### How to Triage
 
-1. Click ⋮ on the test row or in the detail panel header
-2. Select **Triage (Link as Investigated)** → expand sub-menu → choose issue type (Defect, Automation Issue, or custom type)
-3. In the Triage dialog: enter the **tracking ticket** (e.g. `ABC-1234`) — required field; supports autocomplete if an issue tracker is integrated
-4. Choose a **Compare By strategy**:
+1. Click ⋮ on the test row or in the detail panel header (admin or operator only)
+2. Select **Triage (Link as Investigated)** → expand sub-menu → choose issue type (Defect, Automation Issue, or a custom type). The Triage dialog opens.
+3. Enter the **Tracking Ticket** (required): a ticket id such as `ABC-1234`, `#123` or `org/repo#123`, up to 50 characters. URLs and spaces are rejected. If an issue tracker is integrated, it offers autocomplete.
+4. **Compare By Strategy** (shown only when an admin turned on **Settings → General → Advanced Analysis → Allow Compare By Selection**; the preselected value is the *Default Compare By Strategy* there):
    - **Failure Message** — matches tests whose failure message is identical. Use for deterministic assertion failures with consistent wording.
-   - **Token & Stack Trace** — matches by unique token and stack trace fingerprint. More precise; use when the same failure can have varied error text.
-5. Review **similar tests** — other failing tests in the current build sharing the same error appear in the list. Check any to triage together.
-6. Optionally enable **Similarity Matching** to also apply this triage to historical builds. A slider (60–100%) controls minimum message similarity. Preview affected tests before confirming.
-7. Click **Link Test** to save.
+   - **Token & Stack Trace** — matches the same template of error at the same code location, ignoring dynamic values such as ids. More precise; use when the same failure can have varied error text.
+5. Review the **similar tests** list ("Tests with the same failure message"): other failing tests in the current build with the same error. Tick the ones to triage together (**Select all** / **Deselect all**).
+6. Optionally enable **Similarity Matching** (shown when the test has history) to also apply this triage to earlier runs. A slider (60–100%) sets the minimum message similarity, and a preview lists the affected history tests with their match score.
+7. Click **Link test** to save.
 
 ### Default Issue Types
 
@@ -189,7 +256,7 @@ Triage (also called "Link as Investigated") associates a failing test with a kno
 | **Defect** | A product bug caused the failure — a real regression in the application. |
 | **Automation Issue** | The test itself is broken (selector, timing, test-code bug), not the product. |
 
-Admins can add, rename, recolour, or remove issue types in **Settings → Issue Types**. Custom types appear alongside these defaults in the Triage sub-menu.
+Admins add or remove global issue types in **Settings → Issue types** (each has a key, label, icon and colour), and each lane picks which ones it offers under **Settings → Product lanes → lane → Issue Types**. See [Issue Types](./administration.md#issue-types). Custom types appear alongside these defaults in the Triage sub-menu.
 
 ### Remove Triage
 
@@ -204,6 +271,8 @@ An **outage** represents a broader infrastructure or environment incident — a 
 Triage = the test failed because of a specific code defect or automation issue.
 Outage = the test failed because of an environmental or systemic problem unrelated to the test itself.
 
+**Example:** at 02:10 the staging database is down and 120 tests fail with `connection refused`. Link one as an outage and all 120 in that run share one outage entry; the next night's run is untouched.
+
 **Scope:** an outage applies to **one run only**, and is matched on the **exact error message**. The dialog says so: *"All tests with this exact error message will be linked as outage for the current run. No history runs will be affected."* Earlier runs and later builds are not touched. There is no time window, and nothing is detected automatically — an operator or admin links it by hand. To take one test out of an outage, use **Remove Outage** on that test.
 
 Outage tests are shown with their own **Outage** status and count, separate from Triaged, but they are **not removed from the pass rate** (pass ÷ total), and they stay in the Launches list.
@@ -216,35 +285,35 @@ Outage entries display differently in dashboards: the Triaged Pie Chart and Summ
 
 ## Custom States
 
-Custom states are admin-configured labels for failures that don't fit Defect or Automation Issue — e.g. "Blocked by dependency", "Won't Fix", "Under investigation".
+Custom states are admin-configured labels for failures that don't fit Defect or Automation Issue, such as "Blocked by dependency" or "Won't fix". Use one when the right answer is a status rather than a cause.
 
-Created in **Settings → Issue Types → Custom States**. Each state has a label, a key (used internally), and a colour.
+They are configured per lane in **Settings → Product lanes →** the lane **→ Investigated Settings → Custom States → Add custom state** (see [Custom States](./administration.md#custom-states)). Each state has a label, a key (auto-generated from the label), a colour and a **Time to Live (days)** (1 to 365, default 15). A custom state stops applying once its TTL has passed since the test was linked, so a "Blocked by dependency" label does not outlive the block.
 
-The **Link as Custom State** option appears in the context menu only when at least one custom state has been configured. The test displays the custom state badge with the configured colour instead of a standard issue-type badge.
+The **Link as Custom State** option appears in the context menu only when the lane has at least one custom state. The test shows the custom-state badge with the configured colour instead of a standard issue-type badge.
 
 ---
 
 ## Assign Tests
 
-Assign a failing test to a team member for investigation:
+Assign a failing test to a team member so everyone knows who is looking at it. The full guide, with bulk assignment, reminders and the Assignments page, is in [Assignment](./assignment.md).
 
-1. ⋮ context menu → **Assign Test**
-2. Select the user from the list
-3. The test immediately shows an "Assigned to [username]" banner in the Overview tab
+1. ⋮ context menu → **Assign Test** (admin or operator, failing tests only)
+2. Click **Assign to Me**, or search a username and click **Assign**
+3. The test immediately shows an "Assigned to *user*" banner in the Overview tab and a user icon in the list
 
-To unassign: context menu → **Unassign Test**.
-
-Assignment is visible in the Overview tab. Pins are per user and per test UID — a pinned test stays pinned even when navigating to a different build.
+To unassign: context menu → **Unassign Test**. Use **Filters → Assigned To** or **Group By → Assignee** to see who holds what.
 
 ---
 
 ## Test Relations
 
-Relations are custom metadata attributes attached to tests — component, team, feature, tag, or any custom dimension defined in your product's configuration. They are used to filter and group tests and to power the Treemap, Heatmap, and Relations Group By dashboard widgets.
+Relations are custom metadata attributes attached to tests: component, team, tag, or any custom dimension your reporter sends. They are used to filter and group tests and to power the Treemap, Heatmap, and Relations Group By [dashboard](./dashboards.md) widgets. The **Tests → Relations** page lists them. Which relation filters a lane offers is set in **Settings → Product lanes → Relations Filter Settings**.
 
-**Filter by relation:** In the Launches toolbar, a Relation Filters row appears below the search bar when relation attributes are available. Each attribute shows a multi-select dropdown. Active relation filters appear as a tag in the info bar.
+**Filter by relation:** in the Launches toolbar, the **Relations** button appears next to the search box when relation attributes are available. Each attribute shows a multi-select dropdown. Active relation filters appear as a tag in the info bar.
 
-**Group by relation:** Switch to List view → Display Settings → Group By → choose a grouping option. Groups are accordion sections sorted by member count.
+**Group by relation:** the **Summary** view's **Group by** offers Component, Team, Tag and any custom relation. List view's Group By covers failure message, triage fields and assignee (see above).
+
+**Example:** filter `team = payments` to see only the failures the payments team owns, then assign them in bulk.
 
 ---
 
@@ -252,7 +321,7 @@ Relations are custom metadata attributes attached to tests — component, team, 
 
 Behavior analysis automatically categorises every test in the current build based on its recent run history. The results appear as clickable insight badges in the toolbar info bar. Clicking a badge filters the test list to that category.
 
-SKIP statuses are excluded from the calculation. RERUN_PASS and RERUN_FAIL are treated as PASS and FAIL respectively.
+The analysis compares each test's current result with its results in the lane's previous builds (the builds in the history). SKIP and other non-decisive statuses are ignored. RERUN_PASS counts as a pass, and RERUN_FAIL and triaged statuses count as a fail. Quarantined tests are left out when they are hidden (the default). A test with no usable history is a New Test.
 
 | Category | Logic |
 |---|---|
@@ -276,9 +345,9 @@ Each test's speed is categorised based on duration. UReport applies different th
 | **Slow** | 60 s – 120 s | 3 s – 5 s |
 | **Very Slow** | > 120 s | > 5 s |
 
-Test type is inferred from the `_testType` field. Names containing "UI", "WEB", or "BROWSER" use UI thresholds; names containing "API", "REST", or "SERVICE" use API thresholds. Everything else defaults to API thresholds.
+The test type is the lane's `type` (for example `PLAYWRIGHT_UI` or `API_REGRESSION`). A type containing "UI", "WEB" or "BROWSER" uses the UI thresholds; one containing "API", "REST" or "SERVICE" uses the API thresholds. Everything else, and tests with no type, use the API thresholds. A test with no duration is shown as N/A. A test is Fast below the first threshold and Very Slow above the last; the boundary values fall in the lower category.
 
-Filter by speed: **Filters panel → Execution Speed**. The info bar shows average and total duration for matched tests.
+Filter by speed: **Filters panel → Execution Speed**. The panel shows average and total duration for the matched tests, and the **Speed Indicator** column (Display Settings) puts a bolt icon on each row. For trends over time see [Insights](./insights.md).
 
 ---
 
@@ -288,13 +357,15 @@ Filter by speed: **Filters panel → Execution Speed**. The info bar shows avera
 
 Compare Mode loads results from multiple product lanes simultaneously for side-by-side comparison. Ideal for cross-browser, cross-environment, or cross-team comparisons.
 
-Toggle **Compare Mode** with the switch in the launch header. When on, click the lane count badge next to the toggle to manage which comparison lanes are loaded.
+Toggle **Compare** with the switch in the launch header. When on, click the lane count button next to the toggle to manage the comparison lanes (the menu has **Add More Lanes** and **Clear All**).
 
 **To add comparison lanes:**
-1. Enable Compare Mode
-2. Click the lane count badge
-3. Use the product lane selector to add lanes (recently used bundles shown for quick re-apply)
-4. Click Compare — UReport loads test results from all selected lanes
+1. Enable Compare
+2. Click the lane count button
+3. Choose **Add More Lanes** and pick lanes in the product-lane selector (a saved [preset](./administration.md#presets) applies several at once)
+4. UReport loads test results from all selected lanes
+
+**Example:** compare `checkout-service / chrome` with `checkout-service / firefox` to find the tests that fail only in Firefox.
 
 ### Comparison Tab in Detail Panel
 
@@ -313,7 +384,7 @@ When a test has reruns, the **Steps** tab shows a rerun selector dropdown. Selec
 
 Pinning marks a test as important to you personally. Pins are stored per user and per test UID — they persist even when navigating to a different build.
 
-- **Pin:** ⋮ context menu → **Pin Test**
+- **Pin:** ⋮ context menu → **Pin Test** (available to every role)
 - **Unpin:** ⋮ context menu → **Unpin Test**
 - **View pinned only:** Filters panel → enable **Show Pinned Only**
 
@@ -321,7 +392,9 @@ Pinning marks a test as important to you personally. Pins are stored per user an
 
 ## Launches Report
 
-The **Report** button in the header generates a PDF or text summary of the current build state across all loaded lanes.
+The **Export options** button in the header (file-export icon) generates a PDF or text summary of the current build state across all loaded lanes. Every entry in the menu needs a licence that includes export; without one the entries are disabled and the menu says "Upgrade License to unlock exports".
+
+**Example:** before the morning stand-up, open `nightly-regression` with all lanes loaded, choose **Copy for Slack**, and paste the result into the team channel.
 
 ### Report Types
 
@@ -348,18 +421,27 @@ Both texts, and the **Copy as text** button of the Summary view, come from one b
 
 ### No-Action Definition
 
-A failing test is considered **No Action** when it is not investigated (not triaged/KI/outage) AND not assigned to a user. These appear prominently in the report as they represent unowned failures.
+A failing test is considered **No Action** when it is not investigated (not triaged/KI/outage) AND not assigned to a user, and it is not quarantined. These appear prominently in the report as they represent unowned failures. The Slack and Teams texts use a stricter test for "needs a human": no owner, no triage, no quarantine and no active auto-heal.
 
 ---
 
 ## CSV Export
 
-Click **Export CSV** in the header to export the currently visible test list. The export respects the current filters and view — only tests shown on screen are included.
+Choose **Export options → Export as CSV** in the header. A dialog lets you pick the columns, then downloads `launches_<date>.csv`. The export respects the current filters and view: only tests shown on screen are included.
 
-CSV includes: test UID, name, status, failure message, start/end time, browser, device, lane info, investigation state, assignee, and relation metadata.
+Columns you can choose: Test Name, Status, Failure, Start Time (selected by default), End Time, Duration, Tags, Components, Teams (off by default), and one column for each custom relation of the lane.
 
-Requires an upgraded licence.
+Requires a licence that includes export.
 
 ---
 
-Next: [Dashboards →](./dashboards)
+---
+
+## Related pages
+
+- [Life of a Failing Test](./failure-lifecycle.md) — how assignment, triage, quarantine and auto-heal fit together
+- [Assignment](./assignment.md), [Quarantine](./quarantine.md), [Auto-Triage](./auto-triage.md), [Auto-Heal](./auto-heal.md)
+- [Insights](./insights.md) — trends for flaky tests, speed, triage and assignment
+- [AI Analysis](./ai-analysis.md) — the same data through the MCP server
+
+Next: [Dashboards →](./dashboards.md)

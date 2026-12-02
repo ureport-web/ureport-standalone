@@ -92,7 +92,7 @@ router.get '/history', (req, res, next) ->
     res.json docs
 
 # PUT /:id — manual resolve (set is_active: false, optionally is_exempt: true)
-router.put '/:id', (req, res, next) ->
+router.put '/:id', requireRole('admin'), (req, res, next) ->
   registerAudit(req, res, 'QUARANTINE_RESOLVE', 'Resolve Quarantine', 'quarantine', { uid: req.params.id, product: 'SYSTEM', type: 'QUARANTINE' })
   resolvedAt = new Date()
   update = { is_active: false, resolved_at: resolvedAt }

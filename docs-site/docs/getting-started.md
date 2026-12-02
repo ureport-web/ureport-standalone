@@ -12,18 +12,53 @@ Learn the basics of UReport and how to integrate your test framework.
 
 ## What is UReport?
 
-UReport is a comprehensive test automation reporting platform that centralizes test execution results from any testing framework. It provides powerful analytics, dashboards, and collaboration tools to help teams understand test patterns and improve quality.
+UReport is a test automation reporting platform that collects test results from any testing framework in one place. Your tests keep running in your own CI; a small reporter sends each run to UReport, which then gives you dashboards, failure triage, quarantine and more.
 
 | Feature | Capabilities |
 |---|---|
-| **Analytics & Reporting** | Interactive dashboards with 10+ widget types; real-time monitoring; historical trend analysis; test behavior pattern detection |
-| **Test Investigation** | Advanced failure categorization; similarity matching; outage management; custom states with TTL |
-| **Multiple Views** | List, Tree, Timeline views; advanced filtering; split-view test details; cross-environment comparisons |
-| **Administration** | Role-based permissions; Product Lane configurations; CSV/PDF export; RESTful API integration |
+| **Analytics & Reporting** | Interactive [dashboards](./dashboards.md) with many widget types (build history, pie charts, heatmaps, top failing tests and more); historical trend analysis; test behavior analysis (flaky tests, new failures); [Insights](./insights.md) on quarantine, triage, assignment and test speed |
+| **Test Investigation** | [Triage](./test-analysis.md#triage) with issue types and tracking numbers; similarity matching; [outages](./test-analysis.md#link-as-outage); [custom states](./test-analysis.md#custom-states) with a TTL; [Auto-Triage](./auto-triage.md); [AI root-cause analysis](./ai-analysis.md) |
+| **Multiple Views** | List, Tree and Timeline views; advanced filtering; a test detail panel with steps and history; side-by-side build [comparison](./test-analysis.md#comparison) |
+| **Administration** | Role-based permissions (admin, operator, viewer); per-lane settings; presets; CSV export on Launches and PDF export on dashboards; a REST API (see [Administration](./administration.md)) |
+
+### How a test result gets into UReport
+
+Every integration on this page does the same three things, which you can also do yourself with the [Raw API](#raw-api):
+
+1. **Create a build** (`POST /api/build`) for one run of one [Product Lane](#product-lanes). Sending the same identity again returns the existing build instead of creating a duplicate.
+2. **Submit tests** (`POST /api/test/multi`), in batches.
+3. **Finalize the build** (`POST /api/build/status/calculate/{buildId}`), which totals the results and then starts everything that reacts to a finished build: [quarantine rules](./quarantine.md), [notifications](./notifications.md), [Auto-Triage](./auto-triage.md) and [Auto-Heal](./auto-heal.md).
+
+Example: a nightly Playwright run for `checkout-service` (type `nightly-regression`) creates one build, uploads 400 tests in 8 batches of 50, and finalizes it. The build then appears under **Launches** and **Overview**.
 
 ---
 
 ## API Integration
+
+Pick the reporter for your framework, or use the [Raw API](#raw-api) for anything else. Every reporter needs the same four settings: the server URL, an API token, a `product` and a `type` (together they name the [Product Lane](#product-lanes), for example `checkout-service` + `nightly-regression`).
+
+### Before you start: get an API token
+
+1. Click the **Account** button in the navigation to open the **Account** page.
+2. Open the **API token** tab and click **Generate token**.
+3. Copy the token straight away. It is shown only once and cannot be retrieved later.
+
+Each account has one token (see also [API Token](./installation.md#api-token) in the installation guide). Generating a new token replaces the old one, and **Revoke token** disables it immediately (every reporter using it stops working). Store the token as a CI secret, for example `UREPORT_API_TOKEN`.
+
+*Example (GitHub Actions):* add `UREPORT_API_TOKEN` under **Settings → Secrets and variables → Actions**, then pass it to the test step:
+
+```yaml
+- name: Run tests
+  run: npx playwright test
+  env:
+    UREPORT_SERVER_URL: https://ureport.example.com
+    UREPORT_API_TOKEN: ${{ secrets.UREPORT_API_TOKEN }}
+    BUILD_NUMBER: ${{ github.run_number }}
+```
+
+:::warning[The token needs write access]
+Reporters create builds and tests, so the token's user must have the **operator** or **admin** role. A **viewer** token gets `403 You don't have permission to perform this action`. See [Administration](./administration.md#user-management) for roles. The account must also be active, otherwise the server answers `401 Invalid or expired API token`.
+:::
 
 ### Playwright Reporter
 
@@ -57,8 +92,10 @@ export default defineConfig({
 ```
 
 :::info
-Generate your API token: click your avatar → **Edit Profile → API Token → Generate Token**.
+Generate your API token under **Account → API token → Generate token** (see [Before you start](#before-you-start-get-an-api-token)).
 :::
+
+The reporter creates builds, uploads tests and finalizes the build for you when the run ends. With several Playwright projects (for example `chromium` and `webkit`), it creates **one build per project**, each with its own browser and device, so they appear as separate lanes under the same product and type.
 
 #### Configuration options
 
@@ -70,8 +107,8 @@ Generate your API token: click your avatar → **Edit Profile → API Token → 
 | `type` | string | Yes | — | Test type / lane (e.g. `"E2E"`, `"UI"`, `"API"`) |
 | `buildNumber` | string \| number | No | `Date.now()` | CI build number |
 | `team` | string | No | — | Team responsible for the tests |
-| `browser` | string | No | — | Browser used (e.g. `"Chrome"`, `"Firefox"`) |
-| `device` | string | No | — | Device type (e.g. `"Desktop"`, `"Mobile"`) |
+| `browser` | string | No | auto-detected per project | Browser used (e.g. `"Chrome"`, `"Firefox"`). When not set, it is derived from the Playwright project (`chromium` becomes `CHROME`, `webkit` becomes `SAFARI`, a `msedge` channel becomes `EDGE`) |
+| `device` | string | No | auto-detected per project | Device type. When not set, mobile projects become `MOBILE-<MODEL>` and desktop projects with a user agent become `DESKTOP-<OS>` |
 | `platform` | string | No | auto-detected | Operating system (e.g. `"Windows"`, `"macOS"`) |
 | `platform_version` | string | No | auto-detected | OS version (e.g. `"macOS-14"`) |
 | `stage` | string | No | — | Environment stage (e.g. `"Staging"`, `"Production"`) |
@@ -84,6 +121,8 @@ Generate your API token: click your avatar → **Edit Profile → API Token → 
 | `saveRelations` | boolean | No | true | Save test relation records (tags, components, teams) after the run |
 | `quickInfoAnnotations` | string[] | No | `[]` | Annotation types stored as quickInfo key/value pairs (execution-specific, never saved to relations) |
 | `autoDetectPlatform` | boolean | No | true | Auto-detect OS platform and version. Set to `false` to suppress. |
+| `environments` | Record\<string, unknown\> | No | auto-detected | Extra keys merged into the build's `environments` (e.g. `{ region: 'us-east-1' }`). Auto-detected values such as `baseURL` are kept unless you override them |
+| `settings` | Record\<string, unknown\> | No | auto-detected | Extra keys merged into the build's `settings`. Auto-detected values such as timeout, retries and workers are kept unless you override them |
 | `outputFile` | string | No | — | Write full submitted payload to a JSON file (useful for debugging) |
 | `testTransform` | function | No | — | Per-test transform: return `name` to override display name and UID (the `ureport-uid` annotation takes precedence if set), return `relations` to inject custom key/value pairs into customs |
 | `customParams` | Record\<string, string\> | No | — | Custom build parameters stored as `extras` in the build payload (e.g. `{ region: 'us-east-1' }`) |
@@ -99,7 +138,11 @@ test('user can log in', async ({ page }) => {
 ```
 
 :::warning
-Always set a `ureport-uid` annotation. Without it, the reporter falls back to the test title as the uid — which breaks tracking if you ever rename the test.
+Always set a `ureport-uid` annotation. Without it, the reporter falls back to the test title as the uid — which breaks tracking if you ever rename the test. See [uid vs name](#uid-vs-name).
+:::
+
+:::note
+Tags can also come from `@word` tokens in the test title (for example `test('checkout @smoke', ...)`) and from Playwright's own `tag` option, in addition to `tags` annotations.
 :::
 
 ```typescript
@@ -243,6 +286,10 @@ module.exports = {
 | `saveRelations` | boolean | No | true | Save test relation records after the run |
 | `autoDetectPlatform` | boolean | No | true | Auto-detect OS platform and version |
 | `quickInfoAnnotations` | string[] | No | `[]` | Field names stored as quickInfo key/value pairs (execution-specific, never saved to relations) |
+| `stepsOnFailOnly` | boolean | No | true | Only send step detail for failed tests |
+| `customParams` | Record\<string, string\> | No | — | Custom build parameters stored as `extras` in the build payload (e.g. `{ region: 'us-east-1' }`) |
+| `environments` | Record\<string, unknown\> | No | — | Free-form environment data stored on the build |
+| `settings` | Record\<string, unknown\> | No | — | Free-form run settings stored on the build |
 | `outputFile` | string | No | — | Write full submitted payload to a JSON file |
 
 #### Annotating tests
@@ -258,7 +305,7 @@ test('user can log in', () => {
 ```
 
 :::warning
-Always set a `uid`. Without it, the reporter falls back to the full test name as the uid — which breaks tracking if you ever rename the test.
+Always set a `uid`. Without it, the reporter falls back to the full test name as the uid — which breaks tracking if you ever rename the test. See [uid vs name](#uid-vs-name).
 :::
 
 ```javascript
@@ -278,6 +325,8 @@ test('checkout flow', () => {
 Any extra fields beyond `uid`, `components`, `teams`, and `tags` are stored as custom relation fields. For example: `{ uid: 'TC-001', jira: 'PROJ-42', owner: 'alice' }`.
 
 The `ureport()` helper uses Jest's `expect.getState()` for cross-process IPC — no custom `testEnvironment` required. Just import and call.
+
+`ureport()` also accepts `steps`, `setup` and `teardown` arrays if you want step detail in the Steps tab. Jest has no native step API, so you build the step objects yourself.
 :::
 
 ---
@@ -294,12 +343,13 @@ pip install ureport-pytest-reporter
 
 ```ini
 [pytest]
-addopts             = --ureport
 ureport_server_url  = https://your-ureport-url
 ureport_api_token   = your-api-token
 ureport_product     = MyProduct
 ureport_type        = E2E
 ```
+
+The plugin activates by itself when the four required settings are present, so no command-line flag is needed. If any of them is missing, the reporter stays inactive and does nothing (no error). Environment variables take priority over ini values, so CI can override a checked-in `pytest.ini`.
 
 #### Configuration options
 
@@ -319,9 +369,13 @@ ureport_type        = E2E
 | `ureport_version` | `UREPORT_VERSION` | No | — | Application version |
 | `ureport_batch_size` | — | No | 50 | Tests per API call |
 | `ureport_include_steps` | — | No | true | Include step detail |
+| `ureport_steps_on_fail_only` | — | No | false | Only send step detail for failed tests |
 | `ureport_include_screenshots` | — | No | true | Embed screenshots as base64 |
 | `ureport_save_relations` | — | No | true | Save test relation records after the run |
+| `ureport_auto_detect_platform` | — | No | true | Auto-detect OS platform and version |
+| `ureport_auto_token` | — | No | true | Auto-derive the failure token from the stack trace |
 | `ureport_quick_info_markers` | — | No | — | Space-separated marker names stored as quickInfo key/value pairs |
+| `ureport_custom_params` | `UREPORT_CUSTOM_PARAMS` | No | — | JSON object of custom build parameters stored as `extras` (e.g. `{"region": "us-east-1"}`) |
 | `ureport_output_file` | — | No | — | Write payload to JSON file for debugging |
 
 #### Annotating tests
@@ -336,7 +390,7 @@ def test_user_can_log_in():
 ```
 
 :::warning
-Always set a `ureport_uid` marker. Without it, the reporter falls back to the test node id as the uid — which breaks tracking if you ever rename or move the test.
+Always set a `ureport_uid` marker. Without it, the reporter falls back to the test node id as the uid — which breaks tracking if you ever rename or move the test. See [uid vs name](#uid-vs-name).
 :::
 
 ```python
@@ -358,7 +412,7 @@ def test_checkout_flow():
 ```
 
 :::note
-Native pytest marks without arguments are automatically captured as tags. For example, `@pytest.mark.smoke` becomes the tag `@smoke` — no extra configuration needed.
+Native pytest marks without arguments are automatically captured as tags (built-in marks such as `skip` or `parametrize` are ignored). For example, `@pytest.mark.smoke` becomes the tag `@smoke` — no extra configuration needed. `@word` tokens in the test name are captured as tags too.
 :::
 
 ```python
@@ -423,8 +477,33 @@ yarn add --dev ureport-mocha-reporter
 
 #### Minimal config
 
+For **Mocha**, set the four required values as environment variables and name the reporter. Mocha turns an object `reporterOptions` in `.mocharc.js` into a string and loses every key, so do not put them there.
+
+```bash
+export UREPORT_SERVER_URL=https://ureport.example.com
+export UREPORT_API_TOKEN=your-api-token
+export UREPORT_PRODUCT=MyProduct
+export UREPORT_TYPE=E2E
+```
+
 ```javascript
-// .mocharc.js (or cypress.config.js for Cypress)
+// .mocharc.js
+module.exports = {
+  reporter: 'ureport-mocha-reporter',
+};
+```
+
+You can also pass options on the command line as a string:
+
+```bash
+npx mocha --reporter ureport-mocha-reporter \
+  --reporter-options "serverUrl=https://ureport.example.com,apiToken=xxx,product=MyProduct,type=E2E"
+```
+
+For **Cypress**, an object `reporterOptions` does work:
+
+```javascript
+// cypress.config.js
 module.exports = {
   reporter: 'ureport-mocha-reporter',
   reporterOptions: {
@@ -457,6 +536,8 @@ module.exports = {
 | `saveRelations` | boolean | No | true | Save test relation records after the run |
 | `autoDetectPlatform` | boolean | No | true | Auto-detect OS platform and version |
 | `quickInfoAnnotations` | string[] | No | `[]` | Annotation names stored as quickInfo key/value pairs |
+| `stepsOnFailOnly` | boolean | No | true | Only send step detail for failed tests |
+| `customParams` | Record\<string, string\> | No | — | Custom build parameters stored as `extras` |
 | `outputFile` | string | No | — | Write full submitted payload to a JSON file |
 
 #### Annotating tests
@@ -477,7 +558,11 @@ it('user can log in', function() {
 ```
 
 :::warning
-Always set a `uid`. Without it the reporter uses the test title as the uid — which breaks tracking if you rename the test.
+Always set a `uid`. Without it the reporter uses the full test title as the uid — which breaks tracking if you rename the test. See [uid vs name](#uid-vs-name).
+:::
+
+:::note
+`ureport()` cannot be called from browser-side Cypress test code. In Cypress, put tags in the test title instead (for example `it('login flow @smoke', ...)`). Tags can also come from `@word` tokens in Mocha titles.
 :::
 
 ---
@@ -491,14 +576,14 @@ Always set a `uid`. Without it the reporter uses the test title as the uid — w
 <dependency>
   <groupId>io.github.ureport-web</groupId>
   <artifactId>ureport-testng-reporter</artifactId>
-  <version>1.0.0</version>
+  <version>2.0.0</version>
   <scope>test</scope>
 </dependency>
 ```
 
 ```kotlin
 // Gradle (Kotlin DSL)
-testImplementation("io.github.ureport-web:ureport-testng-reporter:1.0.0")
+testImplementation("io.github.ureport-web:ureport-testng-reporter:2.0.0")
 ```
 
 #### Minimal config
@@ -528,18 +613,29 @@ Register the listener and set system properties in Maven Surefire:
 
 #### Configuration options
 
-| System property | Env variable | Required | Default | Description |
-|---|---|---|---|---|
-| `ureport.serverUrl` | `UREPORT_SERVER_URL` | Yes | — | Base URL of your UReport server |
-| `ureport.apiToken` | `UREPORT_API_TOKEN` | Yes | — | API token for authentication |
-| `ureport.product` | `UREPORT_PRODUCT` | Yes | — | Product name |
-| `ureport.type` | `UREPORT_TYPE` | Yes | — | Test type / lane |
-| `ureport.buildNumber` | `UREPORT_BUILD_NUMBER` | No | timestamp | CI build number |
-| `ureport.team` | `UREPORT_TEAM` | No | — | Team name |
-| `ureport.browser` | `UREPORT_BROWSER` | No | — | Browser (e.g. `"Chrome"`) |
-| `ureport.stage` | `UREPORT_STAGE` | No | — | Environment stage |
-| `ureport.version` | `UREPORT_VERSION` | No | — | Application version |
-| `ureport.saveRelations` | — | No | true | Save test relation records after the run |
+Set these as system properties (`-Dureport.xxx`, or `systemPropertyVariables` as above) or in a `ureport.properties` file in the working directory. A system property wins over the file. The reporter does not read environment variables by itself; that is why the Surefire example passes `${env.UREPORT_SERVER_URL}` into a system property.
+
+| System property | Required | Default | Description |
+|---|---|---|---|
+| `ureport.serverUrl` | Yes | — | Base URL of your UReport server |
+| `ureport.apiToken` | Yes | — | API token for authentication |
+| `ureport.product` | Yes | — | Product name |
+| `ureport.type` | Yes | — | Test type / lane |
+| `ureport.buildNumber` | No | timestamp | CI build number |
+| `ureport.team` | No | — | Team name |
+| `ureport.browser` | No | — | Browser (e.g. `"Chrome"`) |
+| `ureport.device` | No | — | Device label |
+| `ureport.platform` | No | auto-detected | OS name (from the JVM) |
+| `ureport.platform_version` | No | auto-detected | OS version (from the JVM) |
+| `ureport.autoDetectPlatform` | No | true | Auto-fill platform and version when not set |
+| `ureport.stage` | No | — | Environment stage |
+| `ureport.version` | No | — | Application version |
+| `ureport.batchSize` | No | 50 | Tests submitted per API call |
+| `ureport.includeSteps` | No | true | Include setup, body and teardown steps |
+| `ureport.stepsOnFailOnly` | No | true | Only send step detail for failed tests |
+| `ureport.saveRelations` | No | true | Save test relation records after the run |
+| `ureport.customParams` | No | — | JSON object of custom build parameters stored as `extras`, e.g. `{"region":"us-east-1"}` |
+| `ureport.outputFile` | No | — | Write the payload to a JSON file for debugging |
 
 #### Annotating tests
 
@@ -555,8 +651,10 @@ public void userCanLogIn() {
 ```
 
 :::warning
-Always set a `uid`. Without it the reporter uses the method name as the uid — which breaks tracking if you rename the method.
+Always set a `uid`. Without it the reporter uses `fully.qualified.ClassName#methodName` as the uid — which breaks tracking if you rename the class or method. See [uid vs name](#uid-vs-name).
 :::
+
+`tags` are merged with the test's TestNG groups. Use `UReportSteps.step("Open product page", () -> { ... })` to record named steps; `@BeforeMethod` and `@AfterMethod` results are captured as setup and teardown steps. A method that fails and then passes in the same run is reported as `RERUN_PASS` with `is_rerun: true`.
 
 ---
 
@@ -568,7 +666,7 @@ Use the Raw API when you have a custom framework or language not covered by the 
 
 **API Token (recommended for CI/CD)**
 
-Generate a personal API token: click your avatar → **Edit Profile → API Token → Generate Token**. Pass it in every request:
+Generate a personal API token under **Account → API token → Generate token** (see [Before you start](#before-you-start-get-an-api-token)). Pass it in every request:
 
 ```
 Authorization: Bearer YOUR_API_TOKEN
@@ -585,13 +683,21 @@ curl -X POST https://your-ureport-url/api/build \
 
 Login via `POST /api/login` with username and password. The response returns a `connect.sid` cookie — pass it in subsequent requests. Useful for interactive scripts or testing from a browser.
 
+:::caution[Logging in ends your other sessions]
+A password login signs the same user out everywhere else. Do not use it in CI jobs that share a user with people, or with the token you use for reporting; use the API token instead.
+:::
+
 ---
 
 #### Step 1 — Create a Build Session
 
 `POST /api/build`
 
-The combination of `product` and `type` creates your Product Lane — the fundamental organizing unit in UReport. All test relations, investigated issues, custom states, and analytics are scoped to this Product Lane.
+The combination of `product` and `type` (plus any optional fields such as `stage` or `browser`) names your [Product Lane](#product-lanes), the fundamental organizing unit in UReport.
+
+Creating a build is idempotent. If a build already exists with the same `product`, `type`, `build` number, `version`, `team`, `browser`, `device`, `platform`, `platform_version`, `stage`, `extras` and archive flag, the server updates and returns that build instead of creating a second one. This is what lets several parallel CI jobs report into the same build. A different value in any of those fields creates a new build (and so a new lane).
+
+Required role: **operator** or **admin**.
 
 **Build payload fields**
 
@@ -599,9 +705,9 @@ The combination of `product` and `type` creates your Product Lane — the fundam
 |---|---|---|
 | `product` | Yes | The application or system being tested (e.g. `"WebPortal"`, `"PaymentService"`) |
 | `type` | Yes | The category of testing (e.g. `"UI"`, `"API"`, `"E2E"`, `"Unit"`) |
-| `build` | Yes | A **numeric** build number from your CI/CD pipeline (e.g. Jenkins build number, GitHub Actions run number) |
+| `build` | Yes | A **numeric** build number from your CI/CD pipeline (e.g. Jenkins build number, GitHub Actions run number). A non-numeric value is rejected |
 | `team` | No | Team responsible for the tests |
-| `browser` | No | Browser used. Validated values: Chrome, Firefox, Safari, Edge, Opera, Electron, Chromium, Internet Explorer |
+| `browser` | No | Browser used. The value must contain one of: Chrome, Firefox, Safari, Edge, Opera, Electron, Chromium, Internet Explorer (or IE), case-insensitive. Other values are rejected |
 | `version` | No | Application version (e.g. `"1.2.3"`, `"v2.0-beta"`) |
 | `stage` | No | Environment stage (e.g. `"Development"`, `"Staging"`, `"Production"`) |
 | `device` | No | Device type (e.g. `"Desktop"`, `"Mobile"`, `"Tablet"`) |
@@ -613,7 +719,7 @@ The combination of `product` and `type` creates your Product Lane — the fundam
 | `environments` | No | Free-form object for environment data (base URLs, regions, DB info, etc.) |
 | `settings` | No | Free-form object for test run configuration (flags, timeouts, params, etc.) |
 | `extras` | No | Free-form key/value string pairs for custom build metadata (e.g. `{ "region": "us-east-1", "triggered_by": "schedule" }`). Use `customParams` in the Playwright reporter config to populate this field. |
-| `is_archive` | No | Set to `true` to archive — archived builds are hidden from default views and excluded from analytics |
+| `is_archive` | No | Set to `true` to archive — archived builds are hidden from default views, excluded from analytics and Insights, and skipped by quarantine evaluation. An archived build is a separate build from a non-archived one with the same number |
 
 ```json
 // Required fields
@@ -671,7 +777,7 @@ Save the returned `_id` — you'll need it to submit test results.
 
 `POST /api/test/multi`
 
-Max 100 tests per call — batch multiple calls for larger suites.
+Max 100 tests per call (more returns `400`) — batch multiple calls for larger suites. The response reports `provided` and `saved`; if they differ, some tests failed validation (for example an unknown `status`), so check the payload. Required role: **operator** or **admin**.
 
 **Test payload fields**
 
@@ -685,8 +791,8 @@ Max 100 tests per call — batch multiple calls for larger suites.
 | `end_time` | No | Test end timestamp in ISO 8601 format |
 | `is_rerun` | No | Boolean — `true` if this is a retry of a previously failed test |
 | `failure` | No | Object with `error_message`, `stack_trace`, and `token` for failed tests |
-| `info` | No | Free-form object. Special keys: `file`, `path`, `description`, `duration`, `components`, `teams`, `tags`. Any other keys become custom filterable relations. |
-| `setup` / `body` / `teardown` | No | Arrays of test steps with `status`, `detail`, `timestamp`, and optional `attachment: { screenshot, type }` |
+| `info` | No | Free-form object. Special keys: `file`, `path`, `description`, `duration`, `components`, `teams`, `tags`, `quickInfo` (an array of `{ "key", "value" }` pairs for per-run metadata). Other keys are kept on the test result. To make them filterable relations, also save a [test relation](#saving-test-relations) |
+| `setup` / `body` / `teardown` | No | Arrays of test steps with `status`, `detail`, `timestamp`, and optional `attachment: { screenshot, type }`. They show in the **Steps** tab of the [test detail panel](./test-analysis.md#steps-tab) |
 
 ```json
 // Single test (minimal)
@@ -803,13 +909,35 @@ Max 100 tests per call — batch multiple calls for larger suites.
 Do not pass `components`, `teams`, or `tags` as top-level test fields — the Test model has no such fields and they will be silently ignored. Pass them inside `info`.
 :::
 
+##### Saving test relations
+
+The official reporters also call `POST /api/test_relation` once per unique `uid` after the run. The Test Relations page and the relation filters read these records, not the `info` on each result, so with the Raw API send them yourself:
+
+```json
+POST /api/test_relation
+{
+  "uid": "checkout-001",
+  "product": "ECommerce",
+  "type": "E2E",
+  "file": "tests/checkout/payment.spec.ts",
+  "components": [{ "name": "Checkout" }, { "name": "Payment" }],
+  "teams": [{ "name": "E-Commerce" }],
+  "tags": [{ "name": "smoke" }],
+  "customs": { "priority": "P1", "feature": "Payment Processing" }
+}
+```
+
+The call is an upsert on `uid` + `product` + `type`, so repeating it each run is safe. See [Test Relations](./test-analysis.md#test-relations) and [relation filters](./administration.md#relations-filters).
+
 ---
 
 #### Step 3 — Finalize Build Status
 
 `POST /api/build/status/calculate/{buildId}`
 
-Call this when your entire test session finishes. It recalculates the build status (pass/fail/skip counts) based on all tests currently stored, including handling rerun tests correctly.
+Call this when your entire test session finishes. It recalculates the build status (pass/fail/skip counts) based on all tests currently stored, including handling rerun tests correctly. `RERUN_PASS` counts as a pass, `RERUN_FAIL` as a fail and `RERUN_SKIP` as a skip. Requires the **operator** or **admin** role.
+
+Finalizing is also the trigger for everything that reacts to a finished build: [quarantine](./quarantine.md) rules are evaluated, and [notifications](./notifications.md), [Auto-Triage](./auto-triage.md) and [Auto-Heal](./auto-heal.md) run. Skip this call and none of them fire. Passing `"is_update_build_status": false` only returns the counts without saving them or triggering anything.
 
 ```
 POST /api/build/status/calculate/65abc123def456789
@@ -833,7 +961,7 @@ POST /api/build/status/calculate/65abc123def456789
 ```
 
 :::tip
-Unlike manually setting status via `PUT /build/status/{buildId}`, this endpoint automatically calculates correct counts from all tests in the build. It groups tests by uid, uses the latest status for each test, then aggregates the totals.
+Unlike manually setting status via `PUT /api/build/status/{buildId}`, this endpoint automatically calculates correct counts from all tests in the build. It groups tests by uid, uses the status of the latest run (by `start_time`) for each test, then aggregates the totals. Sending a retry with the same `uid` therefore replaces the earlier result in the totals.
 :::
 
 ---
@@ -847,7 +975,7 @@ Both fields are required but serve different purposes:
 | Purpose | Test identity for tracking | Display label for users |
 | Visibility | Internal (used by UReport) | Shown in UI (test list, tree view, reports) |
 | Stability | Must **never** change | Can be updated anytime |
-| Used for | Behavior analysis, flaky detection, historical trends, cross-build comparison | Tree view hierarchy, search, readability |
+| Used for | Behavior analysis, flaky detection, historical trends, cross-build comparison; also the key for [triage](./test-analysis.md#triage), [quarantine](./quarantine.md) and [assignment](./assignment.md) | Tree view hierarchy, search, readability |
 | Format | Short, stable ID (e.g. `"TC-1234"`) | Descriptive (e.g. `"com.myapp.LoginTest.testValidCredentials"`) |
 
 ```
@@ -872,27 +1000,29 @@ Both fields are required but serve different purposes:
 | `PASS` | Test executed successfully | Assertions passed without errors |
 | `FAIL` | Test failed | Assertion errors or exceptions occurred |
 | `SKIP` | Test was skipped | Ignored or conditionally skipped |
-| `WARNING` | Non-fatal issue detected | Test technically passed but flagged |
+| `WARNING` | Non-fatal issue detected | Test technically passed but flagged. Shown in the build totals as its own `warning` count |
 | `RERUN_PASS` | Rerun passed | Test passed after being retried |
 | `RERUN_FAIL` | Rerun failed | Raw API only |
 | `RERUN_SKIP` | Rerun skipped | Raw API only |
 
 :::note
-To track retries: set `is_rerun: true` on the test payload. For a test that passed on retry, use `RERUN_PASS`. For a test that failed or was skipped again on retry, use `FAIL` / `SKIP` with `is_rerun: true` — `RERUN_FAIL` and `RERUN_SKIP` are accepted by the raw API but are not used by the official reporters.
+Status values are case-insensitive (`pass` is stored as `PASS`); anything outside this list is rejected. To track retries: set `is_rerun: true` on the test payload. For a test that passed on retry, use `RERUN_PASS`. For a test that failed or was skipped again on retry, use `FAIL` / `SKIP` with `is_rerun: true` — `RERUN_FAIL` and `RERUN_SKIP` are accepted by the raw API but are not used by the official reporters.
 :::
 
 ---
 
 ## Product Lanes
 
-Product Lanes are the fundamental organizing principle in UReport. They define how test executions are grouped, filtered, and analyzed.
+Product Lanes are the fundamental organizing principle in UReport. A lane is one stream of builds that you want to compare run after run, for example "checkout-service, nightly-regression, Staging, Chrome". Lanes define how test executions are grouped, filtered, and analyzed.
 
-Every test execution belongs to a Product Lane, which determines:
+Every build belongs to a Product Lane, which determines:
 
-- How tests are grouped in dashboards and widgets
+- How tests are grouped in [dashboards](./dashboards.md) and widgets
 - What data appears in comparisons and trends
 - How filtering and search operations work
 - Which tests are included in analytics
+
+You never create a lane by hand. A lane appears on the **Product Lanes** page (and on **Overview** and **Launches**) as soon as a build with that combination of fields is reported. Lanes with a run in the last 6 months are listed first; older ("dormant") lanes load on request. From a lane you can open its builds, and **Save as preset** stores a selection of lanes so you can reload it later (see [Presets](./administration.md#presets)).
 
 ### Product Lane fields
 
@@ -900,8 +1030,8 @@ Every test execution belongs to a Product Lane, which determines:
 
 | Field | Description |
 |---|---|
-| `product` | The application or system being tested (e.g. `"MyApp"`, `"WebPortal"`) |
-| `type` | The category of testing (e.g. `"UI"`, `"API"`, `"E2E"`, `"Unit"`) |
+| `product` | The application or system being tested (e.g. `"checkout-service"`, `"WebPortal"`) |
+| `type` | The category of testing (e.g. `"UI"`, `"API"`, `"E2E"`, `"nightly-regression"`) |
 
 **Optional (enhance filtering)**
 
@@ -919,19 +1049,19 @@ Every test execution belongs to a Product Lane, which determines:
 
 | Field | Description |
 |---|---|
-| `extras` | Free-form `Record<string, string>` for custom build metadata (e.g. `{ "region": "us-east-1" }`). Populated automatically when using `customParams` in the Playwright reporter config. |
+| `extras` | Free-form `Record<string, string>` for custom build metadata (e.g. `{ "region": "us-east-1" }`). Populated automatically when using `customParams` in the reporter config. Different `extras` make a different lane, just like the optional fields above |
 
 ### Why Product and Type matter
 
-The `product` + `type` combination scopes all data in UReport:
+`product` + `type` is the base that most data is stored under. The optional fields then split that base into separate lanes.
 
-- **Investigation scope** — triaged issues and similar failure detection are shared across builds within the same Product Lane
-- **Test relations** — components, teams, tags, and custom relation filters are configured per Product Lane
-- **Custom states** — TTL and state workflows are independent per Product Lane
-- **Analytics** — build history, pass rate calculations, and behavior analysis (flaky, new failures) are all per Product Lane
+- **Investigation scope** — [triaged](./test-analysis.md#triage) issues are stored per `uid` for a product and type, so a triage made in one build applies to later builds of that product and type
+- **Test relations** — components, teams, tags and custom relation fields are saved per `uid`, product and type, and the filters that use them are set up under [Administration](./administration.md#relations-filters)
+- **Settings, quarantine and Auto-Heal** — [Product Lane Settings](./administration.md#product-lane-settings) (issue types, relation filters, custom states) are kept per product and type. [Quarantine](./quarantine.md#scope--filter) and [Auto-Heal](./auto-heal.md) rules can be narrowed to specific lanes with a scope (team, browser, stage and so on); [Auto-Triage](./auto-triage.md) settings are kept per product and type
+- **Analytics** — build history, pass rate calculations, and behavior analysis (flaky, new failures) are calculated for the lane you select
 
 :::warning
-Choose your `product` and `type` values carefully before sending data. Changing them later will create a new Product Lane, and historical data won't be connected.
+Choose your `product` and `type` values carefully before sending data. Changing them later will create a new Product Lane, and historical data won't be connected. Adding an optional field such as `stage` to a build that did not have it before also starts a new lane.
 :::
 
 ### Examples
@@ -939,16 +1069,16 @@ Choose your `product` and `type` values carefully before sending data. Changing 
 ```bash
 # Basic Product Lane
 POST /api/build
-{ "product": "MyApp", "type": "API", "build": 1 }
+{ "product": "checkout-service", "type": "API", "build": 1 }
 
 # With environment
 POST /api/build
-{ "product": "MyApp", "type": "UI", "stage": "Staging", "browser": "Chrome", "build": 2 }
+{ "product": "checkout-service", "type": "UI", "stage": "Staging", "browser": "Chrome", "build": 2 }
 
-# Full enterprise setup
+# Full setup
 POST /api/build
 {
-  "product": "ECommerce",
+  "product": "checkout-service",
   "type": "E2E",
   "team": "QA",
   "browser": "Chrome",
@@ -967,4 +1097,18 @@ Start simple with just Product + Type. Add more fields as your testing needs gro
 
 ---
 
-Next: [Test Analysis →](./test-analysis)
+## After your first run
+
+1. Open **Overview** or **Launches** and find your lane. Overview shows lanes with a run today or yesterday (switch to 7 days for more).
+2. Open a build to see tests in List, Tree or Timeline view, and click a failed test for its error, steps and history ([Test Analysis](./test-analysis.md)).
+3. Triage a failure so the team knows its cause, or [assign](./assignment.md) it to a person. See [Life of a Failing Test](./failure-lifecycle.md) for how these fit together.
+4. Build a [dashboard](./dashboards.md) for the lanes you care about, and set up [quarantine](./quarantine.md) rules and [notifications](./notifications.md) when you have a few runs of history.
+5. Ask an AI assistant about your results through the [MCP server](./ai-analysis.md#mcp-server).
+
+:::tip[Nothing showing up?]
+Check, in order: the token's user is an operator or admin; `product` and `type` are set; you called finalize (or the reporter finished without errors); and you are looking at the right lane. See [Troubleshooting](./troubleshooting.md).
+:::
+
+---
+
+Next: [Test Analysis →](./test-analysis.md)

@@ -127,6 +127,38 @@ filterByNamePattern = (uids, namePattern) ->
 _evaluating = {}
 _pending    = {}
 
+# The update that quarantines (or keeps quarantined) one test.
+# existingDoc: the live QuarantinedTest for this uid/product/type, or null.
+# quarantined_at is when the stay began: it is kept while the test stays quarantined and set when the record
+# is new or comes back after a resolve. Rule and fail counts follow the latest evaluation.
+buildUpsertOp = (existingDoc, item, build, rule, ruleScope, buildCount, overrideCycle) ->
+  isReQuarantine = existingDoc and !existingDoc.is_active
+  updateOp = {
+    $set: {
+      uid: item.uid,
+      product: build.product,
+      type: build.type,
+      rule_id: (rule._id or '').toString(),
+      rule_name: rule.name or '',
+      fail_snapshot: item.failCount,
+      build_snapshot: buildCount,
+      triggered_mode: item.mode or 'total',
+      is_active: true,
+      scope: ruleScope
+    },
+    $unset: { resolved_at: '' }
+  }
+  unless existingDoc and existingDoc.is_active
+    updateOp.$set.quarantined_at = new Date()
+  if isReQuarantine
+    # Use existingDoc.cycle directly — avoids $inc-on-null edge case for docs
+    # created before cycle tracking was added (would incorrectly land on 1 not 2)
+    updateOp.$set.cycle = (existingDoc.cycle or 1) + 1
+  else if overrideCycle > 1
+    # Post-TTL re-quarantine: restore cycle count from history
+    updateOp.$setOnInsert = { cycle: overrideCycle }
+  updateOp
+
 evaluateQuarantineRules = (build) ->
   buildId = build._id?.toString() or '?'
   prefix  = "[quarantine] build=#{buildId} product=#{build.product} type=#{build.type}"
@@ -375,30 +407,7 @@ evaluateQuarantineRules = (build) ->
                         return
 
                       doUpsert = (overrideCycle) ->
-                        isReQuarantine = existingDoc and !existingDoc.is_active
-                        updateOp = {
-                          $set: {
-                            uid: item.uid,
-                            product: build.product,
-                            type: build.type,
-                            rule_id: (rule._id or '').toString(),
-                            rule_name: rule.name or '',
-                            quarantined_at: new Date(),
-                            fail_snapshot: item.failCount,
-                            build_snapshot: qualifyingBuildIds.length,
-                            triggered_mode: item.mode or 'total',
-                            is_active: true,
-                            scope: ruleScope
-                          },
-                          $unset: { resolved_at: '' }
-                        }
-                        if isReQuarantine
-                          # Use existingDoc.cycle directly — avoids $inc-on-null edge case for docs
-                          # created before cycle tracking was added (would incorrectly land on 1 not 2)
-                          updateOp.$set.cycle = (existingDoc.cycle or 1) + 1
-                        else if overrideCycle > 1
-                          # Post-TTL re-quarantine: restore cycle count from history
-                          updateOp.$setOnInsert = { cycle: overrideCycle }
+                        updateOp = buildUpsertOp(existingDoc, item, build, rule, ruleScope, qualifyingBuildIds.length, overrideCycle)
                         QuarantinedTest.findOneAndUpdate(
                           { uid: item.uid, product: build.product, type: build.type },
                           updateOp,
@@ -512,4 +521,4 @@ evaluateQuarantineRules = (build) ->
 
                 release()
 
-module.exports = { evaluateQuarantineRules, matchesScope, evaluateThreshold, hasConsecutivePasses, filterByNamePattern, toScope, extrasToKey, extractExtras }
+module.exports = { evaluateQuarantineRules, buildUpsertOp, matchesScope, evaluateThreshold, hasConsecutivePasses, filterByNamePattern, toScope, extrasToKey, extractExtras }

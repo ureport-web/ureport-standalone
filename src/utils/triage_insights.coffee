@@ -30,7 +30,7 @@ expiresAt = (d) ->
   return null unless d.is_auto_triaged and ttl > 0 and d.create_at
   new Date(new Date(d.create_at).getTime() + ttl * DAY_MS)
 
-# manual, or auto by how it matched: token (permanent), exact message, stack
+# manual, or auto by how it matched: token (no review period), exact message, stack
 methodOf = (d) ->
   return 'manual' unless d.is_auto_triaged
   if d.auto_triage_match_type in ['token', 'exact', 'stack'] then d.auto_triage_match_type else 'other'
