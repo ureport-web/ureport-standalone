@@ -166,6 +166,22 @@ A rule that emails people when a finished build has tests that match its conditi
 
 ## Numbers and sharing
 
+### Data retention
+
+**What it is.** A licensed plugin that keeps the database under a size limit by taking the steps out of old tests first (the test rows stay), then deleting old tests, and later old build records, slowly and oldest first. It never touches anything but builds and tests, and never changes kept builds, the newest builds of each lane, or anything from the last 7 days (steps and tests) or 30 days (build records).
+
+**Example.** The limit is 200 GB and the database is at 190 GB. Each night at 01:00 retention removes the steps of tests in builds older than 30 days, a few GB at a time, until the database is under 90%; only if that is not enough does it delete tests of builds older than 90 days. The test rows and build records stay with their totals. See [Data Retention](./administration.md#data-retention).
+
+### Steps removed
+
+**What it is.** The step-by-step detail (setup, body, teardown) of a test that [data retention](#data-retention) took out to save space. The test itself stays, with its result, duration, error message and history; its build is marked "steps removed".
+
+**Example.** You open a failed test from last quarter. It still shows the error and the history, and where the steps were it says "Steps removed to save space". A build you pinned as a [kept build](#kept-build) keeps its steps.
+
+### Kept build
+
+A build an operator or admin pinned (with a note such as "2026.12 release candidate"). A kept build and its tests are never deleted by [data retention](#data-retention) or a purge. See [Keep a build](./administration.md#keep-a-build).
+
 ### Insights
 
 A page of numbers about how your team handles failures over a period: quarantine, triage, assignment, test speed, flaky tests, auto-heal and how accurate the AI analysis is. See [Insights](./insights.md).

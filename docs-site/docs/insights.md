@@ -51,6 +51,19 @@ Quarantine, Triage, Assignment, Speed and Overlap are in every licence. AI accur
 
 The period limit is enforced by the server as well as by the page, so calling the API or an MCP tool with a longer period on a community licence answers an error ("Periods longer than 31 days need a Team plan or above"). The server cannot tell a custom range from a preset, so a short custom range is accepted; it reads no more data than the month preset.
 
+
+## When the numbers are partial
+
+Insights never stops silently. When an answer covers only part of the data, it says so:
+
+| Why | What you see | Fix |
+|---|---|---|
+| **Sampled builds** (Speed and flaky) | `sampled: true`, and a note "Based on a sample: X of Y builds (up to 3 per lane per day)" | **Load all builds** (or `exact=true`) |
+| **More than 20,000 builds** in the period (Speed and flaky) | `truncated: true`, and a note that the numbers cover only part of the period | Narrow the period or the lane. Loading all builds does not help. |
+| **More than 50,000 records** of one kind (Quarantine, Triage, Assignment, Overlap and AI accuracy read at most 50,000 each) | `truncated: true`, and a note that the numbers cover only part of the data | A shorter period helps only the reads that filter by date: the stays that ended (Quarantine) and AI accuracy. Triage, Assignment and Overlap read every record whatever the period, product or type (those are applied after the read, and the by-lane table needs every lane), so nothing on the page helps there. |
+
+`truncated` is always present: `false` when nothing was left out. The same field is in the API and in the `get_insights_*` MCP tools, so a script or an AI client can check it before trusting a number. Past the record limit the page reads the newest 50,000 records (by when each was created), so the oldest are the ones left out. Treat the counts as a lower bound: totals such as "on record now" and "open now" are still short.
+
 ---
 
 ## Quarantine
@@ -94,6 +107,8 @@ A test is a flaky candidate when, in the period, it has:
 A passing rerun (`RERUN_PASS`) counts as a pass; the individual rerun attempts are not counted as runs. Tests already in quarantine are still returned, flagged `quarantined`, and the page lists the ones that are not quarantined first. Tests are told apart by product, type and uid. The list holds the 50 tests with the most flips; the page also says how many tests had enough runs to be considered.
 
 A flaky candidate is a count of pass/fail changes. It does not say why the test flips.
+
+**Recovered by retry.** The flip count uses the first attempt of each test in a build. A test that fails its first attempt and passes on a retry leaves the build green, so the counts above show only a fail. UReport also counts those builds: each candidate has `retryRecovered`, the number of builds where the test failed first and passed on a retry. Tests with **2 or more** such builds that are not flaky candidates are listed apart as `recoveredByRetry` (with `recoveredCount`), for example a test that fails its first attempt in every build and always passes on retry. It is not a candidate (it never flips), but it is still flaky. A retry is a rerun result of the build; overriding a result to pass by hand is not a retry. Only reporters that send every attempt give counts (the Playwright, TestNG, Mocha, pytest and Jest reporters do; Jest's failed attempts are rebuilt from its attempt count, so they carry no time or error unless Jest logs it). The same sample applies as for the rest of the list. This does not change CI or the build result.
 
 **Sampled by default.** To stay fast on a large history, the flaky list and the Speed view are computed from up to **3 builds per lane per day**, spread evenly over the day, not from every build. The counts (runs, flips, tests considered, runs and tests measured) then describe that sample, and a flip between builds that were not sampled can be missed. The response says `sampled`, and how many builds were found (`buildsInPeriod`) and read (`buildsRead`). On the page a note says "Based on a sample: X of Y builds (up to 3 per lane per day)" and offers a **Load all builds** button. Click it to read every build; on a large installation that can take a minute or more. The same switch is the `exact=true` query parameter, or `exact` on the MCP tools. If a period has more than 20,000 builds, the page says the numbers cover only part of it.
 

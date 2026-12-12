@@ -20,7 +20,7 @@ restoreStubs = ->
   for s in stubbed
     if s.previous then require.cache[s.resolved] = s.previous else delete require.cache[s.resolved]
 
-data = { live: [], history: [], triage: [], assignment: [], relation: [], build: [], test: [], quarantine: [], ai: [], user: [], histogram: [], counts: [], names: {} }
+data = { live: [], history: [], triage: [], assignment: [], relation: [], build: [], test: [], quarantine: [], ai: [], user: [], histogram: [], counts: [], retry: [], names: {} }
 queries = { live: [], relation: [], build: [], test: [], ai: [], name: [] }
 
 fakeModel = (name, rows, queryKey = name) ->
@@ -28,6 +28,7 @@ fakeModel = (name, rows, queryKey = name) ->
     queries[queryKey]?.push query
     chain =
       select: -> chain
+      sort: (order) -> aiSorts.push(order); chain
       limit: -> chain
       lean: -> chain
       exec: (cb) -> cb(null, rows(query))
@@ -42,6 +43,7 @@ stub('../../src/models/test_relation', fakeModel('relation', -> data.relation))
 stub('../../src/models/build', fakeModel('build', -> data.build))
 # Test is read with aggregates (speed: duration histogram per test; flaky: run and fail counts) and, for the
 # runs of the flaky candidates and the names, with find / findOne
+aiSorts = []
 aggregates = []
 stub('../../src/models/test', {
   find: (query) ->
@@ -54,7 +56,10 @@ stub('../../src/models/test', {
     chain
   aggregate: (pipeline) ->
     aggregates.push pipeline
-    { exec: (cb) -> cb(null, if pipeline[3]? then data.histogram else data.counts) }
+    # the retry read is the one whose first stage matches on $or (first attempts and retries of a build)
+    { exec: (cb) ->
+      return cb(data.retryError) if pipeline[0].$match.$or? and data.retryError
+      cb(null, if pipeline[0].$match.$or? then data.retry else if pipeline[3]? then data.histogram else data.counts) }
 })
 stub('../../src/models/ai_analysis', fakeModel('ai', -> data.ai))
 fresh('../../src/utils/insights_service')
@@ -83,7 +88,7 @@ describe 'insights routes: speed, flaky, ai-accuracy, group_by', ->
 
   beforeEach ->
     setLicense(false, ['auto-triage'])
-    data = { live: [], history: [], triage: [], assignment: [], relation: [], build: [], test: [], quarantine: [], ai: [], user: [], histogram: [], counts: [], names: {} }
+    data = { live: [], history: [], triage: [], assignment: [], relation: [], build: [], test: [], quarantine: [], ai: [], user: [], histogram: [], counts: [], retry: [], names: {} }
     queries = { live: [], relation: [], build: [], test: [], ai: [], name: [] }
     aggregates = []
   after -> invalidateCache()
@@ -177,10 +182,36 @@ describe 'insights routes: speed, flaky, ai-accuracy, group_by', ->
         res.body.flakyCount.should.equal 1
         res.body.truncated.should.equal false
         res.body.candidates[0].should.include { uid: 'a', name: 'a test', runs: 6, flips: 5, quarantined: true }
-        aggregates.length.should.equal 1
+        aggregates.length.should.equal 2
         queries.test[0].uid.$in.should.eql ['a']
         queries.build[0].product.should.equal 'shop'
         queries.build[0].start_time.$gte.toISOString().should.equal '2026-03-08T00:00:00.000Z'
+
+    it 'lists a test that fails its first attempt in every build and passes on a retry', ->
+      data.build = ({ _id: "b#{i}", product: 'shop', type: 'ui', start_time: at(8 + i) } for i in [1..6])
+      # 6 first attempts, all failed: a fail rate of 1, so no flip candidate; 4 builds were green after a retry
+      data.counts = [{ _id: 'retry', runs: 6, fails: 6 }]
+      data.retry = [{ _id: 'retry', builds: 4 }]
+      data.quarantine = [{ uid: 'retry', product: 'shop', type: 'ui' }]
+      data.names = { retry: 'retry test' }
+      get("/api/insights/flaky?#{period}&product=shop").then (res) ->
+        res.status.should.equal 200
+        res.body.flakyCount.should.equal 0
+        res.body.recoveredCount.should.equal 1
+        res.body.recoveredByRetry[0].should.include { uid: 'retry', name: 'retry test', product: 'shop', type: 'ui', retryRecovered: 4, quarantined: true }
+        retryReads = aggregates.filter (p) -> p[0].$match.$or?
+        retryReads.length.should.equal 1
+        retryReads[0][0].$match.build.$in.length.should.equal 6
+
+    it 'still answers when the retry read fails: the list stays, the counts are zero', ->
+      data.build = ({ _id: "b#{i}", product: 'shop', type: 'ui', start_time: at(8 + i) } for i in [1..6])
+      data.counts = [{ _id: 'a', runs: 6, fails: 3 }]
+      data.test = ({ uid: 'a', build: "b#{i}", status: (if i % 2 then 'PASS' else 'FAIL'), start_time: at(8 + i) } for i in [1..6])
+      data.retryError = new Error('db down')
+      get("/api/insights/flaky?#{period}&product=shop").then (res) ->
+        res.status.should.equal 200
+        res.body.candidates[0].retryRecovered.should.equal 0
+        res.body.recoveredByRetry.should.eql []
 
     it 'refuses more than a month on a community licence', ->
       setLicense(true)
@@ -190,6 +221,24 @@ describe 'insights routes: speed, flaky, ai-accuracy, group_by', ->
     it 'is refused without the auto-triage feature', ->
       setLicense(false, [])
       get("/api/insights/ai-accuracy?#{period}").then (res) -> res.status.should.equal 403
+
+    it 'reads the newest analyses first, so a read over the row limit drops the oldest', ->
+      aiSorts.length = 0
+      data.ai = [{ product: 'shop', type: 'ui', result: { root_cause_category: 'Code Defect' } }]
+      get("/api/insights/ai-accuracy?#{period}").then (res) ->
+        res.status.should.equal 200
+        aiSorts.should.eql [{ _id: -1 }]
+
+    it 'says when the read stopped at the row limit', ->
+      analysis = { product: 'shop', type: 'ui', result: { root_cause_category: 'Code Defect' }, human_caused_by: 'bug' }
+      data.ai = (analysis for i in [0..50000])
+      get("/api/insights/ai-accuracy?#{period}").then (res) ->
+        res.body.truncated.should.equal true
+        res.body.analyses.should.equal 50000
+
+    it 'is not truncated below the row limit', ->
+      data.ai = [{ product: 'shop', type: 'ui', result: { root_cause_category: 'Code Defect' } }]
+      get("/api/insights/ai-accuracy?#{period}").then (res) -> res.body.truncated.should.equal false
 
     it 'reads analyses by created_at and lays category against human cause', ->
       data.ai = [

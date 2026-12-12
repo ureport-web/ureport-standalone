@@ -53,3 +53,56 @@ describe 'flaky insights', ->
 
   it 'is empty for no runs', ->
     computeFlakyInsights([]).should.eql { testsConsidered: 0, flakyCount: 0, candidates: [] }
+
+describe 'flaky insights: recovered by retry', ->
+
+  key = (uid, product = 'shop', type = 'ui') -> "#{product}\u0000#{type}\u0000#{uid}"
+  # CoffeeScript 1 has no computed keys: { retryRecovered: counts([uid, builds], ...) }
+  counts = (pairs...) ->
+    o = {}
+    o[key.apply(null, [].concat(p[0]))] = p[1] for p in pairs
+    o
+
+  it 'adds no new fields when the service sends no retry counts', ->
+    r = computeFlakyInsights(runs('a', 'PFPFP'))
+    r.should.not.have.property 'recoveredByRetry'
+    r.candidates[0].should.not.have.property 'retryRecovered'
+
+  it 'lists a test that fails its first attempt in every build, which is not a flip candidate', ->
+    # first attempts: F in all 5 builds (fail rate 1, no flips); each build was green after a retry
+    all = runs('retry', 'FFFFF')
+    r = computeFlakyInsights(all, { retryRecovered: counts(['retry', 5]) })
+    r.flakyCount.should.equal 0
+    r.recoveredCount.should.equal 1
+    r.recoveredByRetry[0].should.include { uid: 'retry', product: 'shop', type: 'ui', retryRecovered: 5, quarantined: false }
+
+  it 'counts the recovered builds on a true flipper without listing it twice', ->
+    r = computeFlakyInsights(runs('flip', 'PFPFP'), { retryRecovered: counts(['flip', 2]) })
+    r.candidates[0].retryRecovered.should.equal 2
+    r.recoveredByRetry.should.eql []
+
+  it 'gives a candidate with no recovered builds a count of zero', ->
+    r = computeFlakyInsights(runs('flip', 'PFPFP'), { retryRecovered: {} })
+    r.candidates[0].retryRecovered.should.equal 0
+
+  it 'ignores a single recovered build, which is noise', ->
+    r = computeFlakyInsights(runs('once', 'PPPPP'), { retryRecovered: counts(['once', 1]) })
+    r.recoveredByRetry.should.eql []
+
+  it 'keeps a test that always fails out of the flip list even when retries recover it', ->
+    r = computeFlakyInsights(runs('a', 'FFFFFFFFFF'), { retryRecovered: counts(['a', 10]) })
+    r.flakyCount.should.equal 0
+    r.recoveredByRetry.map((c) -> c.uid).should.eql ['a']
+
+  it 'flags a recovered test that is in quarantine, and keeps lanes apart', ->
+    q = {}
+    q[key('q')] = true
+    r = computeFlakyInsights([], { retryRecovered: counts(['q', 3], [['q', 'travel'], 4]), quarantinedKeys: q })
+    r.recoveredByRetry.map((c) -> [c.product, c.retryRecovered, c.quarantined]).should.eql [['travel', 4, false], ['shop', 3, true]]
+
+  it 'caps the recovered list at the list limit and keeps the full count', ->
+    recovered = {}
+    recovered[key("t#{i}")] = 2 + i for i in [0...5]
+    r = computeFlakyInsights([], { retryRecovered: recovered, listLimit: 2 })
+    r.recoveredCount.should.equal 5
+    r.recoveredByRetry.map((c) -> c.uid).should.eql ['t4', 't3']

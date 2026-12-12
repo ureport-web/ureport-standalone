@@ -15,6 +15,7 @@ const sidebars = {
       items: [
         'installation',
         'getting-started',
+        'junit-import',
         'test-analysis',
         'failure-lifecycle',
         'assignment',

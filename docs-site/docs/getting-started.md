@@ -35,7 +35,7 @@ Example: a nightly Playwright run for `checkout-service` (type `nightly-regressi
 
 ## API Integration
 
-Pick the reporter for your framework, or use the [Raw API](#raw-api) for anything else. Every reporter needs the same four settings: the server URL, an API token, a `product` and a `type` (together they name the [Product Lane](#product-lanes), for example `checkout-service` + `nightly-regression`).
+Pick the reporter for your framework, use [JUnit XML Import](./junit-import.md) if your tool writes JUnit XML, or the [Raw API](#raw-api) for anything else. Every reporter needs the same four settings: the server URL, an API token, a `product` and a `type` (together they name the [Product Lane](#product-lanes), for example `checkout-service` + `nightly-regression`).
 
 ### Before you start: get an API token
 
@@ -109,9 +109,9 @@ The reporter creates builds, uploads tests and finalizes the build for you when 
 | `team` | string | No | — | Team responsible for the tests |
 | `browser` | string | No | auto-detected per project | Browser used (e.g. `"Chrome"`, `"Firefox"`). When not set, it is derived from the Playwright project (`chromium` becomes `CHROME`, `webkit` becomes `SAFARI`, a `msedge` channel becomes `EDGE`) |
 | `device` | string | No | auto-detected per project | Device type. When not set, mobile projects become `MOBILE-<MODEL>` and desktop projects with a user agent become `DESKTOP-<OS>` |
-| `platform` | string | No | auto-detected | Operating system (e.g. `"Windows"`, `"macOS"`) |
+| `platform` | string | No | auto-detected | Operating system (e.g. `"Windows"`, `"macOS"`). The reporter fills it in when not set. Put the environment in `stage`, not here |
 | `platform_version` | string | No | auto-detected | OS version (e.g. `"macOS-14"`) |
-| `stage` | string | No | — | Environment stage (e.g. `"Staging"`, `"Production"`) |
+| `stage` | string | No | — | The environment the tests ran against (e.g. `"dev"`, `"staging"`, `"preprod"`, `"prod"`). Not the CI pipeline stage |
 | `version` | string | No | — | Application version (e.g. `"1.2.3"`) |
 | `batchSize` | number | No | 50 | Tests submitted per API call |
 | `includeSteps` | boolean | No | true | Include test steps in submission |
@@ -278,9 +278,9 @@ module.exports = {
 | `team` | string | No | — | Team responsible for the tests |
 | `browser` | string | No | — | Browser used (if applicable) |
 | `device` | string | No | — | Device type (if applicable) |
-| `platform` | string | No | auto-detected | Operating system (e.g. `"linux"`, `"darwin"`) |
+| `platform` | string | No | auto-detected | Operating system (e.g. `"linux"`, `"darwin"`). Filled in when not set; put the environment in `stage` |
 | `platform_version` | string | No | auto-detected | OS version |
-| `stage` | string | No | — | Environment stage |
+| `stage` | string | No | — | The environment the tests ran against (e.g. `"dev"`, `"staging"`, `"preprod"`, `"prod"`). Not the CI pipeline stage |
 | `version` | string | No | — | Application version |
 | `batchSize` | number | No | 50 | Tests submitted per API call |
 | `saveRelations` | boolean | No | true | Save test relation records after the run |
@@ -363,9 +363,9 @@ The plugin activates by itself when the four required settings are present, so n
 | `ureport_team` | `UREPORT_TEAM` | No | — | Team name |
 | `ureport_browser` | `UREPORT_BROWSER` | No | — | Browser (e.g. `"CHROME"`) |
 | `ureport_device` | `UREPORT_DEVICE` | No | — | Device (e.g. `"DESKTOP-WINDOWS"`) |
-| `ureport_platform` | `UREPORT_PLATFORM` | No | auto-detected | OS platform |
+| `ureport_platform` | `UREPORT_PLATFORM` | No | auto-detected | Operating system. Put the environment in `ureport_stage` |
 | `ureport_platform_version` | `UREPORT_PLATFORM_VERSION` | No | auto-detected | OS version |
-| `ureport_stage` | `UREPORT_STAGE` | No | — | Deployment stage |
+| `ureport_stage` | `UREPORT_STAGE` | No | — | The environment the tests ran against (dev, staging, preprod, prod) |
 | `ureport_version` | `UREPORT_VERSION` | No | — | Application version |
 | `ureport_batch_size` | — | No | 50 | Tests per API call |
 | `ureport_include_steps` | — | No | true | Include step detail |
@@ -528,9 +528,9 @@ module.exports = {
 | `team` | string | No | — | Team responsible for the tests |
 | `browser` | string | No | — | Browser used (if applicable) |
 | `device` | string | No | — | Device type (if applicable) |
-| `platform` | string | No | auto-detected | Operating system |
+| `platform` | string | No | auto-detected | Operating system. Put the environment in `stage` |
 | `platform_version` | string | No | auto-detected | OS version |
-| `stage` | string | No | — | Environment stage |
+| `stage` | string | No | — | The environment the tests ran against (dev, staging, preprod, prod) |
 | `version` | string | No | — | Application version |
 | `batchSize` | number | No | 50 | Tests submitted per API call |
 | `saveRelations` | boolean | No | true | Save test relation records after the run |
@@ -695,6 +695,8 @@ A password login signs the same user out everywhere else. Do not use it in CI jo
 
 The combination of `product` and `type` (plus any optional fields such as `stage` or `browser`) names your [Product Lane](#product-lanes), the fundamental organizing unit in UReport.
 
+**Choosing lane fields.** Each thing you want to see as a separate lane is one field. Put the **environment** in `stage` (`dev`, `staging`, `preprod`, `prod`), the **operating system** in `platform` (the reporter fills it in), the client in `browser` and `device`, and anything else in `extras`. Give pull request runs and release checks their own lane (for example `stage` = `dev` for a pull request run) so they do not mix into your nightly numbers. Avoid `stage` as a value (`stage` = `stage` is hard to read), and do not confuse it with a pipeline stage in your CI tool. If you put the environment in `platform` instead, set it on every run: when it is missing the reporter fills in the operating system, and a run from a laptop and a run from CI land in different lanes.
+
 Creating a build is idempotent. If a build already exists with the same `product`, `type`, `build` number, `version`, `team`, `browser`, `device`, `platform`, `platform_version`, `stage`, `extras` and archive flag, the server updates and returns that build instead of creating a second one. This is what lets several parallel CI jobs report into the same build. A different value in any of those fields creates a new build (and so a new lane).
 
 Required role: **operator** or **admin**.
@@ -709,9 +711,9 @@ Required role: **operator** or **admin**.
 | `team` | No | Team responsible for the tests |
 | `browser` | No | Browser used. The value must contain one of: Chrome, Firefox, Safari, Edge, Opera, Electron, Chromium, Internet Explorer (or IE), case-insensitive. Other values are rejected |
 | `version` | No | Application version (e.g. `"1.2.3"`, `"v2.0-beta"`) |
-| `stage` | No | Environment stage (e.g. `"Development"`, `"Staging"`, `"Production"`) |
+| `stage` | No | The environment the tests ran against (e.g. `"dev"`, `"staging"`, `"preprod"`, `"prod"`). Not the CI pipeline stage |
 | `device` | No | Device type (e.g. `"Desktop"`, `"Mobile"`, `"Tablet"`) |
-| `platform` | No | Operating system (e.g. `"Windows"`, `"macOS"`, `"Linux"`) |
+| `platform` | No | Operating system (e.g. `"Windows"`, `"macOS"`, `"Linux"`). Reporters fill it in when not set; put the environment in `stage` |
 | `platform_version` | No | OS version (e.g. `"Windows-11"`, `"macOS-13"`, `"Ubuntu-22.04"`) |
 | `start_time` | No | Build start timestamp in ISO 8601 format |
 | `end_time` | No | Build end timestamp in ISO 8601 format |
@@ -1040,9 +1042,9 @@ You never create a lane by hand. A lane appears on the **Product Lanes** page (a
 | `team` | Team responsible (e.g. `"Frontend"`, `"Backend"`) |
 | `browser` | Browser used (e.g. `"Chrome"`, `"Firefox"`, `"Safari"`) |
 | `version` | Application version (e.g. `"1.2.3"`, `"v2.0-beta"`) |
-| `stage` | Environment (e.g. `"Development"`, `"Staging"`, `"Production"`) |
+| `stage` | The environment the tests ran against (e.g. `"dev"`, `"staging"`, `"preprod"`, `"prod"`) |
 | `device` | Device type (e.g. `"Desktop"`, `"Mobile"`, `"Tablet"`) |
-| `platform` | Operating system (e.g. `"Windows"`, `"macOS"`, `"Linux"`) |
+| `platform` | Operating system (e.g. `"Windows"`, `"macOS"`, `"Linux"`). Not the environment |
 | `platform_version` | OS version (e.g. `"Windows-11"`, `"macOS-13"`) |
 
 **Custom metadata**

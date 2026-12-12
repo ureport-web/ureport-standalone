@@ -295,7 +295,7 @@ Export test execution data from the **Launches page**:
 3. Select which columns to include and their order
 4. Click Export to download
 
-CSV includes: test execution data, investigation reports, build history, relation metadata, custom dimensions. The same menu has **Latest Build Report (PDF)**, **Build History Report (PDF)**, and **Copy for Slack** / **Copy for Teams** summaries.
+CSV includes: test execution data, investigation reports, build history, relation metadata, custom dimensions. The same menu has **Latest Build Report (PDF)**, and **Build History Report (PDF)**. For a stand-up text, use **Copy as text** in the Summary view.
 
 ### PDF Export
 
@@ -315,10 +315,110 @@ PDF captures the current widget layout and data. Individual widget exports are a
 | Tool | What it does | Example |
 |---|---|---|
 | **Old Builds** | Deletes builds and their tests started before a date | Remove everything older than 12 months |
-| **Strip Test Steps** | Removes step logs (setup, body, teardown) from tests before a date; failure messages and stack traces are kept | Keep a year of results but drop step detail after 90 days |
+| **Strip Test Steps** | Removes step logs (setup, body, teardown) from the tests of builds before a date, as a background job. The test rows (result, duration, error message, stack trace) and the builds stay, and builds marked as kept are never touched | Keep a year of results but drop step detail after 90 days |
 | **Product Lane** | Deletes all builds and tests of one product and type | Retire a lane that no longer runs |
 
-Always click **Estimate** first, and check the database size afterwards: the figures are estimates for planning. Purges cannot be undone.
+Always click **Estimate** first, and check the database size afterwards: the figures are estimates for planning (the step estimate comes from a random sample and can be off by up to about half). Purges cannot be undone. [Data retention](#data-retention) does the same as Strip Test Steps automatically, as its first level, when it is on.
+
+### How a purge runs
+
+A purge (Old Builds, Product Lane, or **Purge** in the menu of a lane card on the Product Lanes page) runs as a background job, so the page does not wait for it and a big purge does not load the database all at once.
+
+- **Tests first, the build last.** The tests of a build are deleted in small batches, then the build record. If a purge is stopped, the builds that are left still have their tests and can be purged again.
+- **It adapts to the database.** The batch size grows while the database is fast and shrinks when it is slow, with a pause between batches.
+- **You see the progress.** A progress bar shows the builds and tests deleted so far and the speed (tests per second). It comes back after a page refresh, for any admin who opens the page, and the job continues if the server restarts.
+- **Cancel** stops the job before its next batch. What is already deleted stays deleted.
+- **Strip Test Steps runs the same way** (small batches, pauses, progress after a refresh, Cancel), but nothing is deleted: each finished build is marked "steps removed", so a second run only looks at builds not done yet. Only one such job runs at a time.
+- **One purge per lane.** Starting a second purge of a lane that is already being purged is refused.
+- **Finished jobs** stay listed for 7 days. Starting a purge and finishing it are both written to the [audit log](#audit-log-and-plugins).
+
+Example: you purge a lane of 50,000 tests. The page answers at once and shows "Purging... 12,400 / 50,000 tests, 820 tests per second". You close the tab, open it ten minutes later, and the bar shows the job at 83%.
+
+---
+
+## Data Retention
+
+Data retention keeps the database under a size limit by removing old test data, the cheapest loss first, slowly, oldest first, in the background. It is a licensed plugin (feature `data-retention`) and is **off** until the server is started with `UREPORT_AUTO_CLEANUP_ENABLED=true`. Admins set it up under **Administration → Data retention**. It only ever touches builds and tests.
+
+**Example.** Your database is 190 GB and you set the limit to 200 GB. Every night at 01:00 (in the time zone you chose) retention checks the size. At 90% (180 GB) or more it first takes the **steps** out of the tests of builds older than 30 days (on the data we measured the steps were about 95% of the bytes of a test; this depends on whether your reporter sends steps for passing tests too; the test rows with their status, duration and error message stay), oldest first, a few GB a night, and stops the moment the database is under 90%. Only if that is not enough does it delete the tests of builds older than 90 days. Build records stay, with their totals and pass rate, so trend charts keep working.
+
+### What it deletes
+
+| Level | What | Older than | Default |
+|---|---|---|---|
+| 0 | The **steps** (setup, body, teardown) of the tests of a build. The test rows stay with status, duration, error message and history; the build is marked "steps removed". | `steps_days` | 30 days (not above `tests_days`) |
+| 1 | The **tests** of a build (the build record stays, marked "tests removed") | `tests_days` | 90 days |
+| 2 | The **build record** with any tests it still has | `builds_days` | 180 days (not below `tests_days`) |
+
+Each level only runs when the database is still at or above the trigger after the one before. Opening an old test whose steps were removed shows "Steps removed to save space" instead of the steps; the result, error and history are still there.
+
+**Never deleted, at any step:**
+- a [kept build](#keep-a-build) and its tests
+- the newest N builds of every lane (default 5), even in an emergency
+- steps and tests newer than 7 days and build records newer than 30 days, whatever the settings say
+- anything outside builds and tests: users, settings, triage, assignments, quarantine and audit records
+
+The ages accept whole days: steps 7 to 90, tests 7 to 730 (steps not above tests), build records 30 to 3650 (not below tests).
+
+### Settings
+
+| Setting | Meaning | Default |
+|---|---|---|
+| **Quota** (`db_storage_limit_mb`) | The size limit, as **data size** in MB (see below). Empty: retention does nothing. | empty |
+| **Trigger** (`trigger_pct`) | A run deletes only while usage is at or above this share of the quota. 50 to 99, so a typo cannot start deleting at once. | 90% |
+| **Emergency** (`emergency_pct`) | If usage is still at or above this after all three levels, the ages step down (below). 90 to 100, above the trigger. | 97% |
+| **Steps age**, **Tests age**, **Builds age** | The three ages above. | 30 / 90 / 180 days |
+| **Keep newest per lane** | The newest N builds of each lane are never deleted. | 5 |
+| **Speed** | `gentle`, `normal` or `fast` (below). | gentle |
+| **Start**, **Time zone**, **Max run** | When the nightly run may start and how long it may last, in an IANA time zone such as `America/Toronto`. It follows daylight saving: 01:00 is 06:00 UTC in winter and 05:00 UTC in summer. | 01:00, UTC, 60 minutes |
+
+**Why data size and not file size.** The size is measured from the sum of the document sizes plus the indexes, because deleting documents often leaves the database *file* the same size while the space is reused later. A job watching the file would never see progress. The page shows both numbers and the ratio between them (measured once, when you first set the quota). On a database where the file is 1.09 times the data, a 200 GB disk fits about 183 GB of data, so the page suggests about 174 GB with a margin.
+
+### Warnings on the page
+
+The page lists lanes where the cleanup can leave a feature with less history than it needs. Today that is **quarantine rules**. A rule looks at the last N builds of a lane (10 unless you set it) and, if you set `max_window_days`, at no more than that many days. Retention deletes the tests of builds older than the tests age, but always keeps the newest builds of every lane (default 5) with their tests.
+
+**Example.** A lane runs once a month and its quarantine rules look at the last 10 builds. Only 3 builds are newer than 90 days, and the newest 5 always stay, so the rules see 5 builds of results, not 10, and may quarantine a test too early. The page says so. To fix it, raise **Keep newest per lane** to 10 or more, or raise the tests age. A lane that runs every day has hundreds of builds inside 90 days and is not listed. A rule with `max_window_days` above the tests age is listed too.
+
+### Speed
+
+| Speed | Tests per batch (up to) | Pause between batches | Daily cap |
+|---|---|---|---|
+| gentle | 500 | 2 s, or 3 × the last batch | 5% of the quota |
+| normal | 1,000 | 1 s, or 2 × the last batch | 10% |
+| fast | 2,000 | 0.5 s, or 1 × the last batch | 25% |
+
+The batch starts small and grows while the database answers quickly, and shrinks when it is slow, so a busy database slows the job down by itself. A run stops at the daily cap, at the end of its time window, or when usage is under the trigger. A big backlog therefore drains over several nights: with a 200 GB quota and 100 GB to delete, `gentle` frees about 10 GB a night.
+
+### Emergency steps
+
+If usage is still at or above the emergency level after both levels at the configured ages, **and nothing at those ages is left to delete**, retention lowers the age step by step at speed `fast`, without the daily cap or the time window: steps 14, 7 days, then tests 60, 30, 14, 7 days, then build records 90, 60, 30 days (only the steps below your settings). It re-checks after every step and stops as soon as usage is under the trigger. The end of the list, 7 days for steps and tests and 30 days for build records, is the last resort and cannot be changed. While old data is still waiting at the configured ages, the gentle nightly runs do the work, however full the database is. Every step is written to the audit log and the admins get an email (at most one per kind per day).
+
+### Dry run first
+
+Until an admin confirms, every run is a **dry run**: it counts and deletes nothing. **Preview** starts one on demand and shows what a run would delete (builds, tests, size, usage after each level, whether emergency steps would be needed, kept and protected builds skipped, and how many nights it would take at the chosen speed). After at least one finished dry run, **Confirm** switches to real runs. **Pause** stops a running run before its next batch.
+
+### Checks while it runs
+
+After the first 200 tests it deletes or strips, retention checks that the data size really fell. If it did not, the measure cannot be trusted on this database: the run stops (`self_check_failed`) and the admins are told. A worker that dies mid-run does not lose the work: another worker takes the run over and continues. Only one run goes at a time, whichever worker starts it.
+
+### Runs
+
+Each run is a record you can see in the list on the page (and through `GET /api/build/purge/jobs?source=retention`): when it ran, what it deleted, usage before and after, and why it stopped: under the trigger, daily cap, window ended, paused, cancelled, nothing left to delete, self-check failed, or an error. Run records are kept 90 days.
+
+### Keep a build
+
+Keep a build (the pin on the build in Launches) to protect it: it and its tests are never deleted by retention or a [purge](#how-a-purge-runs), however old it is or full the database gets. Operators and admins can keep and release a build, with a note ("2026.12 release candidate"). A purge that includes a kept build is refused, and the purge estimate leaves kept builds out and counts them. A kept build still appears in lane history like any other.
+
+- **Keep several at once.** Select rows in the builds table (Launches, Table view) and use **Keep selected** or **Release selected**. A kept build shows a pin; hover it to see who kept it and the note.
+- **Find the kept builds.** In the builds table, the pin button in the last column header (**Show only kept builds**) limits the table to kept builds over all pages, with the right count. Click it again to see every build. Admins can also read a build's `keep` field through the API and the MCP tools (`kept` on `list_builds` and `get_build_detail`).
+- **Deleting a kept build is refused.** The delete button and a purge answer that the build is kept and must be released first.
+
+### A build whose steps or tests were removed
+
+**Steps removed (Level 0).** The build and all its tests stay in Launches, with their results, durations and error messages. Opening a test shows "Steps removed to save space" instead of the step list, with the date retention removed them. This works in every view, including several lanes at once and history. The build carries a "steps removed" tag. The MCP tools answer the same way: `get_test_detail` with `include_steps` returns no steps and a note, and `get_build_detail` shows `steps_removed_at`.
+
+**Tests removed (Level 1).** It stays in Launches with its totals and a label saying when the tests were removed by retention, and its test list is empty. Rules that look back over past builds (quarantine windows, flaky detection, new failures) can only look as far back as the tests that are kept.
 
 ---
 

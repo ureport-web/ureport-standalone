@@ -34,7 +34,12 @@ OVERLAP_ASSIGNMENT_FIELDS = 'uid product type username assign_at'
 OVERLAP_TRIAGE_FIELDS = 'uid product type caused_by create_at is_auto_triaged configuration.ttl'
 RUN_STATUSES = ['PASS', 'FAIL', 'RERUN_PASS']
 CHUNK = 500
+# The reads of whole collections stop at READ_LIMIT rows. They ask for one more, so a result can say that the
+# rest were left out (truncated: true) instead of looking complete. They read the newest rows first (by _id,
+# which is indexed), so what is left out is the oldest.
 READ_LIMIT = 50000
+cap = (docs) -> (docs or []).slice(0, READ_LIMIT)
+over = (docs) -> (docs?.length or 0) > READ_LIMIT
 
 inRange = (date, since, untilDate) ->
   return false unless date
@@ -73,16 +78,18 @@ laneFilter = (opts) -> (r) -> (not opts.product or r.product is opts.product) an
 # that have ended, so a stay that started in the period and has not ended is a live row.)
 quarantine = (opts, callback) ->
   QuarantinedTest.find({ $or: [{ is_active: true }, { is_exempt: true }] })
-    .select(LIVE_FIELDS).limit(READ_LIMIT).lean().exec (liveErr, live) ->
+    .select(LIVE_FIELDS).sort({ _id: -1 }).limit(READ_LIMIT + 1).lean().exec (liveErr, live) ->
       return fail('quarantine live', callback)(liveErr) if liveErr
       QuarantineHistory.find({ resolved_at: { $gte: opts.since } })
-        .select(HISTORY_FIELDS).limit(READ_LIMIT).lean().exec (histErr, history) ->
+        .select(HISTORY_FIELDS).sort({ _id: -1 }).limit(READ_LIMIT + 1).lean().exec (histErr, history) ->
           return fail('quarantine history', callback)(histErr) if histErr
-          live = live or []
-          history = history or []
+          truncated = over(live) or over(history)
+          live = cap(live)
+          history = cap(history)
           result = computeQuarantineInsights(live, history, {
             since: opts.since, until: opts.until, tzOffsetMin: opts.tzOffsetMin, product: opts.product, type: opts.type
           })
+          result.truncated = truncated
           inLane = laneFilter(opts)
           current = live.filter (d) -> d.is_active and inLane(d)
           entered = current.filter((d) -> inRange(d.quarantined_at, opts.since, opts.until))
@@ -92,9 +99,10 @@ quarantine = (opts, callback) ->
 # Triage rows have a creation date and no end, so this counts what was created in the period and what is
 # on record now.
 triage = (opts, callback) ->
-  InvestigatedTest.find({}).select(TRIAGE_FIELDS).limit(READ_LIMIT).lean().exec (err, docs) ->
+  InvestigatedTest.find({}).select(TRIAGE_FIELDS).sort({ _id: -1 }).limit(READ_LIMIT + 1).lean().exec (err, docs) ->
     return fail('triage', callback)(err) if err
-    docs = docs or []
+    truncated = over(docs)
+    docs = cap(docs)
     # Names of the people who triaged in the period; the rows only hold their ids
     userIds = []
     seen = {}
@@ -107,6 +115,7 @@ triage = (opts, callback) ->
       result = computeTriageInsights(docs, userNames, {
         since: opts.since, until: opts.until, tzOffsetMin: opts.tzOffsetMin, product: opts.product, type: opts.type
       })
+      result.truncated = truncated
       inLane = laneFilter(opts)
       current = docs.filter inLane
       created = current.filter (d) -> inRange(d.create_at, opts.since, opts.until)
@@ -122,12 +131,14 @@ triage = (opts, callback) ->
 # Assignments have the day they were made and a state, but no date for when they were closed, so this counts
 # what was assigned in the period, what is open now and for how long, and never how long one took to resolve.
 assignment = (opts, callback) ->
-  Assignment.find({}).select(ASSIGNMENT_FIELDS).limit(READ_LIMIT).lean().exec (err, docs) ->
+  Assignment.find({}).select(ASSIGNMENT_FIELDS).sort({ _id: -1 }).limit(READ_LIMIT + 1).lean().exec (err, docs) ->
     return fail('assignment', callback)(err) if err
-    docs = docs or []
+    truncated = over(docs)
+    docs = cap(docs)
     result = computeAssignmentInsights(docs, {
       since: opts.since, until: opts.until, tzOffsetMin: opts.tzOffsetMin, product: opts.product, type: opts.type
     })
+    result.truncated = truncated
     inLane = laneFilter(opts)
     current = docs.filter (a) -> a.state is 'OPEN' and inLane(a)
     assigned = docs.filter (a) -> inLane(a) and inRange(a.assign_at, opts.since, opts.until)
@@ -135,13 +146,15 @@ assignment = (opts, callback) ->
 
 # Tests that several workflows hold at once. A snapshot of now, so there is no period.
 overlap = (opts, callback) ->
-  QuarantinedTest.find({ is_active: true }).select(OVERLAP_QUARANTINE_FIELDS).limit(READ_LIMIT).lean().exec (qErr, quarantined) ->
+  QuarantinedTest.find({ is_active: true }).select(OVERLAP_QUARANTINE_FIELDS).sort({ _id: -1 }).limit(READ_LIMIT + 1).lean().exec (qErr, quarantined) ->
     return fail('overlap quarantine', callback)(qErr) if qErr
-    Assignment.find({ state: 'OPEN' }).select(OVERLAP_ASSIGNMENT_FIELDS).limit(READ_LIMIT).lean().exec (aErr, assignments) ->
+    Assignment.find({ state: 'OPEN' }).select(OVERLAP_ASSIGNMENT_FIELDS).sort({ _id: -1 }).limit(READ_LIMIT + 1).lean().exec (aErr, assignments) ->
       return fail('overlap assignment', callback)(aErr) if aErr
-      InvestigatedTest.find({}).select(OVERLAP_TRIAGE_FIELDS).limit(READ_LIMIT).lean().exec (tErr, triages) ->
+      InvestigatedTest.find({}).select(OVERLAP_TRIAGE_FIELDS).sort({ _id: -1 }).limit(READ_LIMIT + 1).lean().exec (tErr, triages) ->
         return fail('overlap triage', callback)(tErr) if tErr
-        callback null, computeOverlapInsights(quarantined or [], assignments or [], triages or [], { product: opts.product, type: opts.type })
+        result = computeOverlapInsights(cap(quarantined), cap(assignments), cap(triages), { product: opts.product, type: opts.type })
+        result.truncated = over(quarantined) or over(assignments) or over(triages)
+        callback null, result
 
 # Speed and flaky read tests in the database and ship only summaries to Node: a histogram of durations per
 # test, or run and fail counts per test. The builds are read first (a small list), then grouped by lane
@@ -171,6 +184,16 @@ pickBuilds = (builds, opts) ->
 
 runMatch = (ids) ->
   { build: { $in: ids }, is_rerun: false, status: { $in: RUN_STATUSES }, start_time: { $ne: null }, end_time: { $ne: null } }
+
+# Builds where a test failed its first attempt and passed on a retry, per test: the retries are rows with is_rerun true,
+# a first attempt that failed is a row with is_rerun false and status FAIL, in the same build. A person overriding a
+# result to pass is not a retry (that row is not a rerun), so it does not count.
+retryRecoveredPipeline = (ids) -> [
+  { $match: { build: { $in: ids }, $or: [{ is_rerun: false, status: 'FAIL' }, { is_rerun: true, status: { $in: ['PASS', 'RERUN_PASS'] } }] } }
+  { $group: { _id: { build: '$build', uid: '$uid' }, failed: { $max: { $cond: ['$is_rerun', 0, 1] } }, retried: { $max: { $cond: ['$is_rerun', 1, 0] } } } }
+  { $match: { failed: 1, retried: 1 } }
+  { $group: { _id: '$_id.uid', builds: { $sum: 1 } } }
+]
 
 timer = -> t = Date.now(); -> Date.now() - t
 
@@ -268,6 +291,7 @@ flaky = (opts, callback) ->
       (lanes["#{b.product or ''}\u0000#{b.type or ''}"] ?= { product: b.product, type: b.type, ids: [] }).ids.push b._id
     countTime = timer()
     counted = {}
+    recovered = {}
     jobs = []
     for k, lane of lanes
       for ids in chunks(lane.ids, BUILD_CHUNK)
@@ -283,7 +307,13 @@ flaky = (opts, callback) ->
           c = (laneCounts[g._id] ?= { runs: 0, fails: 0 })
           c.runs += g.runs
           c.fails += g.fails
-        done()
+        # the retry counts of the same builds; a failed read only costs the counts, not the list
+        Test.aggregate(retryRecoveredPipeline(job.ids)).exec (rErr, rGroups) ->
+          logger.error '[insights] flaky retry read error', rErr if rErr
+          for g in (rGroups or [])
+            rk = "#{job.key}\u0000#{g._id}"
+            recovered[rk] = (recovered[rk] or 0) + g.builds
+          done()
     ), (aErr) ->
       return fail('flaky counts', callback)(aErr) if aErr
       countMs = countTime()
@@ -315,32 +345,35 @@ flaky = (opts, callback) ->
         return fail('flaky runs', callback)(rErr) if rErr
         runMs = runTime()
         computeTime = timer()
-        result = computeFlakyInsights(rows)
+        result = computeFlakyInsights(rows, { retryRecovered: recovered })
         # candidates are all there is to the counts of phase 1; the tests considered include the ones that never failed
         result.testsConsidered = considered
         computeMs = computeTime()
+        listed = result.candidates.concat(result.recoveredByRetry or [])
         finish = (names) ->
-          c.name = names[c.uid] or c.uid for c in result.candidates
+          c.name = names[c.uid] or c.uid for c in listed
           result.truncated = truncated
           Object.assign(result, picked.info)
           logger.info "[insights] flaky sampled=#{builds.length}/#{allBuilds.length} builds exact=#{!!opts.exact} (#{buildsMs} ms) count aggregates=#{jobs.length} (#{countMs} ms) run reads=#{uidChunks.length} rows=#{rows.length} (#{runMs} ms) compute=#{computeMs} ms total=#{total()} ms#{if truncated then ' TRUNCATED' else ''}"
           callback null, result
-        uids = (c.uid for c in result.candidates)
+        uids = (c.uid for c in listed)
         return finish({}) unless uids.length
         QuarantinedTest.find({ is_active: true, uid: { $in: uids } }).select('uid product type').lean().exec (qErr, qs) ->
           # a missing flag only costs the flag, not the list
           logger.error '[insights] flaky quarantine read error', qErr if qErr
           keys = {}
           keys[testKey(q)] = true for q in (qs or [])
-          c.quarantined = keys[testKey(c)] is true for c in result.candidates
+          c.quarantined = keys[testKey(c)] is true for c in listed
           readNames uids, finish
 
 # AI root cause category against what a person said the cause was, over the analyses made in the period.
 aiAccuracy = (opts, callback) ->
   AiAnalysis.find({ created_at: { $gte: opts.since, $lte: opts.until } })
-    .select('product type result.root_cause_category human_caused_by created_at').limit(READ_LIMIT).lean().exec (err, docs) ->
+    .select('product type result.root_cause_category human_caused_by created_at').sort({ _id: -1 }).limit(READ_LIMIT + 1).lean().exec (err, docs) ->
       return fail('ai accuracy', callback)(err) if err
-      rows = (docs or []).map (d) -> { product: d.product, type: d.type, category: d.result?.root_cause_category, human: d.human_caused_by }
-      callback null, computeAiAccuracyInsights(rows, { product: opts.product, type: opts.type })
+      rows = cap(docs).map (d) -> { product: d.product, type: d.type, category: d.result?.root_cause_category, human: d.human_caused_by }
+      result = computeAiAccuracyInsights(rows, { product: opts.product, type: opts.type })
+      result.truncated = over(docs)
+      callback null, result
 
 module.exports = { quarantine, triage, assignment, overlap, speed, flaky, aiAccuracy }

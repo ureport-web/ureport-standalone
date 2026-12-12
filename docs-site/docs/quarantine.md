@@ -102,6 +102,8 @@ Day 200  It fails again. There is no live entry, so UReport reads the highest cy
 | **Delete** on the Quarantine page (admin) | The selected live entries. No history row is written |
 | **Purge builds** | When every build of a product and type is purged, all live entries of that product and type are deleted. A partial purge leaves them |
 
+**Data retention and the build window.** A rule looks at the last N builds of a lane, and it reads their test results. Data retention deletes the tests of old builds, so a rule can only look back as far as the tests that are kept. The newest builds of every lane (5 by default) always keep their tests. If a lane's window of builds, or `max_window_days`, reaches further back than that, the Data Retention page warns about the lane. See [Warnings on the page](./administration.md#warnings-on-the-page).
+
 Resolving or exempting a test does not delete anything at that moment: it ends the stay, writes the history row, and starts the 90-day clock on the live entry.
 
 ---

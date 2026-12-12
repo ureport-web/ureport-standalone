@@ -132,7 +132,7 @@ createMcpServer = ->
     new Promise((resolve, reject) ->
       Build.find(exactQuery)
         .sort({ start_time: -1 })
-        .select('_id build version product type start_time end_time browser device platform platform_version team stage extras extras_key')
+        .select('_id build version product type start_time end_time browser device platform platform_version team stage extras extras_key keep tests_removed_at steps_removed_at')
         .exec((err, builds) ->
           if err then return reject(err)
           resolve(builds)
@@ -149,7 +149,7 @@ createMcpServer = ->
         Build.find(query)
           .sort({ start_time: -1 })
           .limit(limit)
-          .select('_id build version product type start_time end_time browser device platform platform_version team stage extras')
+          .select('_id build version product type start_time end_time browser device platform platform_version team stage extras keep tests_removed_at steps_removed_at')
           .exec((err, builds) ->
             if err then return reject(err)
             resolve(builds)
@@ -182,6 +182,9 @@ createMcpServer = ->
             stage: b.stage or ''
             start_time: b.start_time
             end_time: b.end_time
+            kept: McpRead.keptInfo(b)
+            tests_removed_at: b.tests_removed_at or null
+            steps_removed_at: b.steps_removed_at or null
           )
           {
             build_number: bn
@@ -207,12 +210,15 @@ createMcpServer = ->
           platform_version: b.platform_version or ''
           team: b.team or ''
           stage: b.stage or ''
+          kept: McpRead.keptInfo(b)
+          tests_removed_at: b.tests_removed_at or null
+          steps_removed_at: b.steps_removed_at or null
         )
         { content: [{ type: 'text', text: JSON.stringify(items, null, 2) }] }
     )
 
   server.tool('list_builds',
-    'List recent builds using a saved preset. Results are grouped by build cycle — each cycle contains all lanes (team/browser/device combos) that ran together. Always call list_presets first to get available preset names, then call this tool with the chosen preset name. Do NOT guess or infer a preset name — it must come from the list_presets result. To answer "what ran today", pass since_hours (e.g. 24) or since/before (ISO 8601 with offset) to keep only cycles that started in that window.',
+    'List recent builds using a saved preset. Results are grouped by build cycle — each cycle contains all lanes (team/browser/device combos) that ran together. Always call list_presets first to get available preset names, then call this tool with the chosen preset name. Do NOT guess or infer a preset name — it must come from the list_presets result. To answer "what ran today", pass since_hours (e.g. 24) or since/before (ISO 8601 with offset) to keep only cycles that started in that window. Each lane has `kept` (who kept the build and why, or null: a kept build is never deleted by data retention or a purge) `tests_removed_at` (set when data retention deleted the tests of an old build; the build and its totals stay) and `steps_removed_at` (set when it took only the steps out of the tests: the test rows, errors and history stay, but include_steps of get_test_detail has no steps).',
     Object.assign({
       preset: z.string()
       cycles: z.number().int().min(1).max(10).optional().default(3)
@@ -228,7 +234,7 @@ createMcpServer = ->
   )
 
   server.tool('search_builds',
-    'List recent builds using explicit filters. Use this only when the user has provided specific, exact filter values (product, type, version, browser, device, platform, team, stage). For general requests like "show me builds", use list_presets + list_builds instead. All string filters are case-insensitive. Use since_hours, or since/before (ISO 8601 with offset), to keep only builds that started in a time window, e.g. today.',
+    'List recent builds using explicit filters. Use this only when the user has provided specific, exact filter values (product, type, version, browser, device, platform, team, stage). For general requests like "show me builds", use list_presets + list_builds instead. All string filters are case-insensitive. Use since_hours, or since/before (ISO 8601 with offset), to keep only builds that started in a time window, e.g. today. Each build has `kept` (who kept it and why, or null) `tests_removed_at` (set when data retention deleted its tests) and `steps_removed_at` (set when it removed only the steps of its tests).',
     {
       product:  z.string().optional()
       type:     z.string().optional()

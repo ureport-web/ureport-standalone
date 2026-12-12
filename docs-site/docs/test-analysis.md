@@ -90,7 +90,7 @@ The buttons at the top right of the launch header show only an icon; hover for t
 | **Quarantine Rules** | Manage the automatic [quarantine](./quarantine.md) rules that hide known-flaky tests. |
 | **Auto Triage** | Open the [Auto-Triage](./auto-triage.md) panel to preview and apply triage matches. |
 | **Copy AI prompt** (wand icon) | Builds a structured prompt of the currently filtered FAIL and RERUN_FAIL tests, grouped by error message, to paste into any AI chat. Disabled when there are no failing tests. |
-| **Export options** | Menu with **Export as CSV**, **Latest Build Report (PDF)**, **Build History Report (PDF)**, **Copy for Slack** and **Copy for Teams**. All entries need a licence that includes export. See [Launches Report](#launches-report) and [CSV Export](#csv-export). |
+| **Export options** | Menu with **Export as CSV**, **Latest Build Report (PDF)** and **Build History Report (PDF)**. All entries need a licence that includes export. See [Launches Report](#launches-report) and [CSV Export](#csv-export). |
 | **Preferences** | Per-user preferences: **Default Status** (statuses selected on load) and **Saved Filters**. |
 | **Help & Tour** | A guided page tour and a legend of the icons. |
 
@@ -100,7 +100,7 @@ The header also has a **Builds History** button (switch to an earlier build of t
 
 ## Summary View
 
-The **Summary** view answers "what needs a human right now?" for every loaded lane at once. It ignores the status filter and lists the failures that other filters would hide, so the numbers match the Slack and Teams texts.
+The **Summary** view answers "what needs a human right now?" for every loaded lane at once. It ignores the status filter and lists the failures that other filters would hide, so the numbers match the Copy as text output.
 
 At the top are chips for the whole selection: pass rate with its change from the previous run, failing count, and:
 
@@ -199,6 +199,7 @@ Three sections: **Setup Steps**, **Body Steps**, **Teardown Steps**.
 Additional controls:
 - **Rerun Selector** — if the test has reruns, select one to compare steps side-by-side with the original run
 - **Step Search** — filter steps by name in real time
+- **Old tests** — when data retention has removed the steps of an old build, this tab says "Steps removed to save space" and the rest of the test (result, error, history) is unchanged; see [Data Retention](./administration.md#data-retention)
 - **Jump to First Failed Step** — scrolls directly to the first failing step
 - **Original Failure Toggle** — for tests that passed after a rerun, toggle between final passing steps and original failing steps
 
@@ -392,9 +393,9 @@ Pinning marks a test as important to you personally. Pins are stored per user an
 
 ## Launches Report
 
-The **Export options** button in the header (file-export icon) generates a PDF or text summary of the current build state across all loaded lanes. Every entry in the menu needs a licence that includes export; without one the entries are disabled and the menu says "Upgrade License to unlock exports".
+The **Export options** button in the header (file-export icon) generates a CSV or PDF report of the current build state across all loaded lanes. Every entry in the menu needs a licence that includes export; without one the entries are disabled and the menu says "Upgrade License to unlock exports".
 
-**Example:** before the morning stand-up, open `nightly-regression` with all lanes loaded, choose **Copy for Slack**, and paste the result into the team channel.
+**Example:** before the morning stand-up, open `nightly-regression` with all lanes loaded, open the Summary view, click **Copy as text**, and paste the result into the team channel.
 
 ### Report Types
 
@@ -402,10 +403,8 @@ The **Export options** button in the header (file-export icon) generates a PDF o
 |---|---|---|
 | **Latest Build Report** | PDF (A4 landscape) | Snapshot of the current build — gatekeeping summary, no-action list, per-lane failing and triaged tests |
 | **Build History Report** | PDF (A4 landscape) | Trend analysis across all loaded builds — average pass rate, best/worst build, improving/declining/stable trend, top recurring failures |
-| **Copy for Slack** | Text (copy to clipboard) | Stand-up summary in Slack formatting: overall pass rate, one line per lane with failures (pass rate, change, failing / new / needs attention, link to the launch), what needs a human today, new failures and who owns the rest |
-| **Copy for Teams** | Text (copy to clipboard) | The same summary in Microsoft Teams markdown, with the lane names as links |
 
-Both texts, and the **Copy as text** button of the Summary view, come from one builder, so the numbers always match the Summary view. A test that needs a human is a failing test with no owner, no known issue, no quarantine and no active Auto-Heal. Quarantined tests are counted on their own and are not part of the failing numbers. Long lists are cut (8 lanes, 8 groups, 3 test names each) to keep the message short.
+The stand-up text is not in this menu. Use **Copy as text** in the Summary view: overall pass rate, one line per lane with failures, what needs a human today, new failures and who owns the rest, in plain text for Slack, Teams or notes. It is built from the same numbers as the Summary view, so they always match. A test that needs a human is a failing test with no owner, no known issue, no quarantine and no active Auto-Heal. Quarantined tests are counted on their own and are not part of the failing numbers. Long lists are cut (8 lanes, 8 groups, 3 test names each) to keep the message short.
 
 ### Latest Build Report Contents
 
@@ -421,7 +420,7 @@ Both texts, and the **Copy as text** button of the Summary view, come from one b
 
 ### No-Action Definition
 
-A failing test is considered **No Action** when it is not investigated (not triaged/KI/outage) AND not assigned to a user, and it is not quarantined. These appear prominently in the report as they represent unowned failures. The Slack and Teams texts use a stricter test for "needs a human": no owner, no triage, no quarantine and no active auto-heal.
+A failing test is considered **No Action** when it is not investigated (not triaged/KI/outage) AND not assigned to a user, and it is not quarantined. These appear prominently in the report as they represent unowned failures. The Summary view and its text use a stricter test for "needs a human": no owner, no triage, no quarantine and no active auto-heal.
 
 ---
 

@@ -1787,6 +1787,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "The build is kept: release it first (PUT /build/{id}/keep)"
           }
         }
       }
@@ -2000,6 +2003,209 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/BuildStatusUpdate"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/build/import/junit": {
+      "post": {
+        "tags": [
+          "Build"
+        ],
+        "summary": "Import JUnit XML results as one build",
+        "description": "Requires authentication. Requires create permission on build (admin, operator), and update permission when close is true. Multipart upload: one or more JUnit XML files in the file field (Maven Surefire and Gradle write one file per test class, so several files go into the same build). The build is found or created from the lane fields exactly like POST /api/build, the tests are saved, and the build is closed unless close is false. The default uid is classname.name; uid_template changes it, and changing it later changes every uid and breaks history, quarantine and triage for that product and type. Surefire flakyFailure/flakyError and rerunFailure/rerunError become retry attempts. The same uid twice in one import is not a retry: both rows are saved and the worst result counts. Limits: 20 MB per file, 1000 files and 100 MB per request (413 above). A DOCTYPE or ENTITY declaration is rejected. The response never lists failed uids.",
+        "responses": {
+          "200": {
+            "description": "Imported",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "build": {
+                      "type": "object",
+                      "properties": {
+                        "_id": {
+                          "type": "string"
+                        },
+                        "product": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string"
+                        },
+                        "build": {
+                          "type": "integer"
+                        }
+                      }
+                    },
+                    "files": {
+                      "type": "integer"
+                    },
+                    "tests": {
+                      "type": "object",
+                      "properties": {
+                        "saved": {
+                          "type": "integer",
+                          "description": "Rows saved; a retried test is several rows"
+                        },
+                        "skipped_invalid": {
+                          "type": "integer",
+                          "description": "Test cases without a name"
+                        }
+                      }
+                    },
+                    "duplicate_uids": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "uid": {
+                            "type": "string"
+                          },
+                          "count": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    },
+                    "status": {
+                      "type": "object",
+                      "description": "Only when the build was closed",
+                      "properties": {
+                        "total": {
+                          "type": "integer"
+                        },
+                        "pass": {
+                          "type": "integer"
+                        },
+                        "fail": {
+                          "type": "integer"
+                        },
+                        "skip": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing product, type, build or file; invalid XML (\"file 2 is not valid JUnit XML: ...\"); bad extras or uid_template; no test cases",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden - role lacks permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "File, file count or total upload over the import limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "binary"
+                    }
+                  },
+                  "product": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string"
+                  },
+                  "build": {
+                    "type": "string",
+                    "description": "Build number from CI"
+                  },
+                  "version": {
+                    "type": "string"
+                  },
+                  "team": {
+                    "type": "string"
+                  },
+                  "browser": {
+                    "type": "string"
+                  },
+                  "device": {
+                    "type": "string"
+                  },
+                  "platform": {
+                    "type": "string"
+                  },
+                  "platform_version": {
+                    "type": "string"
+                  },
+                  "stage": {
+                    "type": "string"
+                  },
+                  "extras": {
+                    "type": "string",
+                    "description": "JSON object string; part of the lane identity"
+                  },
+                  "uid_template": {
+                    "type": "string",
+                    "default": "{classname}.{name}",
+                    "description": "Placeholders: {name} {classname} {suite}"
+                  },
+                  "close": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Calculate status and close the build after saving"
+                  }
+                },
+                "required": [
+                  "file",
+                  "product",
+                  "type",
+                  "build"
+                ]
               }
             }
           }
@@ -3032,8 +3238,165 @@
                     "type": "string",
                     "format": "date-time",
                     "description": "start_time < untilDate"
+                  },
+                  "keptOnly": {
+                    "type": "boolean",
+                    "description": "true: count only builds that were kept (Keep a build)"
                   }
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/build/{id}/keep": {
+      "put": {
+        "tags": [
+          "Build"
+        ],
+        "summary": "Keep or release a build",
+        "description": "Requires authentication. Requires the operator or admin role. A kept build and its tests are never deleted by data retention or a purge, whatever their age. One audit entry per change.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The keep record, or null after a release",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "keep": {
+                      "type": "object",
+                      "nullable": true,
+                      "properties": {
+                        "by": {
+                          "type": "string"
+                        },
+                        "by_name": {
+                          "type": "string"
+                        },
+                        "at": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "note": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "keep must be true or false"
+          },
+          "403": {
+            "description": "You don't have permission to perform this action"
+          },
+          "404": {
+            "description": "Cannot find Build"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "keep": {
+                    "type": "boolean",
+                    "description": "true to keep, false to release"
+                  },
+                  "note": {
+                    "type": "string",
+                    "maxLength": 500,
+                    "description": "Why it is kept, for example the release it belongs to"
+                  }
+                },
+                "required": [
+                  "keep"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/build/keep": {
+      "post": {
+        "tags": [
+          "Build"
+        ],
+        "summary": "Keep or release several builds at once",
+        "description": "Requires authentication. Requires the operator or admin role. At most 1000 builds. One audit entry for the call.",
+        "responses": {
+          "200": {
+            "description": "How many builds changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "updated": {
+                      "type": "integer"
+                    },
+                    "requested": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "builds must be a list of 1 to 1000 build ids, or keep is not true or false"
+          },
+          "403": {
+            "description": "You don't have permission to perform this action"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "builds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Build ids, 1 to 1000"
+                  },
+                  "keep": {
+                    "type": "boolean"
+                  },
+                  "note": {
+                    "type": "string",
+                    "maxLength": 500
+                  }
+                },
+                "required": [
+                  "builds",
+                  "keep"
+                ]
               }
             }
           }
@@ -3065,6 +3428,10 @@
                     "test_count": {
                       "type": "integer",
                       "description": "Number of tests belonging to those builds"
+                    },
+                    "kept": {
+                      "type": "integer",
+                      "description": "Kept builds that match but are left out: a kept build is never purged"
                     }
                   }
                 }
@@ -3162,24 +3529,672 @@
         "tags": [
           "Build"
         ],
-        "summary": "Purge builds and their tests",
-        "description": "Requires authentication. Requires delete permission on build (admin only). Deletes the listed builds and their tests; quarantine records of a product/type lane are removed when no builds remain for it.",
+        "summary": "Start a purge job for builds and their tests",
+        "description": "Requires authentication. Requires delete permission on build (admin only). Queues a background job and answers at once with 202; the job deletes the tests of each build first, in small batches whose size adapts to the speed of the database, and the build record last. Read the progress with GET /build/purge/jobs/{id}. When a lane is sent, only one purge of that lane runs at a time (409). Quarantine records of a product/type lane are removed when no builds remain for it. Replaces the old synchronous delete: the response is no longer the delete result.",
         "responses": {
-          "200": {
-            "description": "Delete result of the tests",
+          "202": {
+            "description": "The job was queued",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "n": {
-                      "type": "integer"
+                    "job": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "source": {
+                          "type": "string",
+                          "enum": [
+                            "manual",
+                            "retention",
+                            "emergency"
+                          ]
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "purge",
+                            "strip_steps"
+                          ],
+                          "description": "purge deletes tests and builds; strip_steps only takes the steps out of the tests (deleted_tests then counts the tests that lost their steps, builds_deleted the builds done)"
+                        },
+                        "until": {
+                          "type": "string",
+                          "format": "date-time",
+                          "nullable": true,
+                          "description": "strip_steps: only builds before this date"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "running",
+                            "done",
+                            "cancelled",
+                            "failed"
+                          ]
+                        },
+                        "product": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "type": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "lane_key": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "total_builds": {
+                          "type": "integer"
+                        },
+                        "builds_deleted": {
+                          "type": "integer"
+                        },
+                        "total_tests": {
+                          "type": "integer",
+                          "nullable": true,
+                          "description": "An estimate from purge/calculate, only for the progress bar"
+                        },
+                        "deleted_tests": {
+                          "type": "integer"
+                        },
+                        "batches": {
+                          "type": "integer"
+                        },
+                        "avg_batch_ms": {
+                          "type": "integer",
+                          "nullable": true,
+                          "description": "Average time of one delete batch: the speed of the database"
+                        },
+                        "max_batch_ms": {
+                          "type": "integer"
+                        },
+                        "tests_per_second": {
+                          "type": "integer",
+                          "nullable": true
+                        },
+                        "slow": {
+                          "type": "boolean",
+                          "description": "A batch took over 10 seconds"
+                        },
+                        "cancel_requested": {
+                          "type": "boolean"
+                        },
+                        "started_by_name": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "started_at": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "finished_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "nullable": true
+                        },
+                        "error": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "dry_run": {
+                          "type": "boolean",
+                          "description": "Data retention: a run that only counts and deletes nothing"
+                        },
+                        "window_start": {
+                          "type": "string",
+                          "format": "date-time",
+                          "nullable": true
+                        },
+                        "window_end": {
+                          "type": "string",
+                          "format": "date-time",
+                          "nullable": true
+                        },
+                        "result": {
+                          "type": "object",
+                          "nullable": true,
+                          "description": "Data retention runs: { stop_reason (under_trigger | nothing_eligible | cap | window_ended | paused | cancelled | self_check_failed | no_quota | dry_run | error), usage_before_pct, usage_after_pct, data_size_before, data_size_after, bytes_deleted, builds_emptied, steps: [{ level, age_days, emergency, builds, tests }], self_check, kept_skipped, lane_protected_skipped, plan }"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "builds must be a non-empty list of build ids",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden - role lacks permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A purge of this lane is already running (the running job is returned), or some of the builds are kept (kept: the ids; release them first)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
                     },
-                    "ok": {
-                      "type": "integer"
+                    "kept": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
-                    "deletedCount": {
+                    "job": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "source": {
+                          "type": "string",
+                          "enum": [
+                            "manual",
+                            "retention",
+                            "emergency"
+                          ]
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "purge",
+                            "strip_steps"
+                          ],
+                          "description": "purge deletes tests and builds; strip_steps only takes the steps out of the tests (deleted_tests then counts the tests that lost their steps, builds_deleted the builds done)"
+                        },
+                        "until": {
+                          "type": "string",
+                          "format": "date-time",
+                          "nullable": true,
+                          "description": "strip_steps: only builds before this date"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "running",
+                            "done",
+                            "cancelled",
+                            "failed"
+                          ]
+                        },
+                        "product": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "type": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "lane_key": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "total_builds": {
+                          "type": "integer"
+                        },
+                        "builds_deleted": {
+                          "type": "integer"
+                        },
+                        "total_tests": {
+                          "type": "integer",
+                          "nullable": true,
+                          "description": "An estimate from purge/calculate, only for the progress bar"
+                        },
+                        "deleted_tests": {
+                          "type": "integer"
+                        },
+                        "batches": {
+                          "type": "integer"
+                        },
+                        "avg_batch_ms": {
+                          "type": "integer",
+                          "nullable": true,
+                          "description": "Average time of one delete batch: the speed of the database"
+                        },
+                        "max_batch_ms": {
+                          "type": "integer"
+                        },
+                        "tests_per_second": {
+                          "type": "integer",
+                          "nullable": true
+                        },
+                        "slow": {
+                          "type": "boolean",
+                          "description": "A batch took over 10 seconds"
+                        },
+                        "cancel_requested": {
+                          "type": "boolean"
+                        },
+                        "started_by_name": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "started_at": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "finished_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "nullable": true
+                        },
+                        "error": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "dry_run": {
+                          "type": "boolean",
+                          "description": "Data retention: a run that only counts and deletes nothing"
+                        },
+                        "window_start": {
+                          "type": "string",
+                          "format": "date-time",
+                          "nullable": true
+                        },
+                        "window_end": {
+                          "type": "string",
+                          "format": "date-time",
+                          "nullable": true
+                        },
+                        "result": {
+                          "type": "object",
+                          "nullable": true,
+                          "description": "Data retention runs: { stop_reason (under_trigger | nothing_eligible | cap | window_ended | paused | cancelled | self_check_failed | no_quota | dry_run | error), usage_before_pct, usage_after_pct, data_size_before, data_size_after, bytes_deleted, builds_emptied, steps: [{ level, age_days, emergency, builds, tests }], self_check, kept_skipped, lane_protected_skipped, plan }"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "builds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Build IDs to delete (typically from purge/calculate), all in one request"
+                  },
+                  "lane": {
+                    "type": "object",
+                    "description": "The exact-lane payload sent to purge/calculate. Optional: with it, a second purge of the same lane is refused while one runs."
+                  },
+                  "total_tests": {
+                    "type": "integer",
+                    "description": "test_count from purge/calculate, used only to draw the progress bar"
+                  }
+                },
+                "required": [
+                  "builds"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/build/purge/strip-steps": {
+      "post": {
+        "tags": [
+          "Build"
+        ],
+        "summary": "Start a job that removes the steps of the tests of old builds",
+        "description": "Admin only. Takes setup, body and teardown out of the tests of every build with a start_time before untilDate, in the background and in small batches (the same job, pauses, progress and Cancel as a purge). The test rows, their results and error messages stay, and so do the builds; each finished build gets steps_removed_at. Kept builds, builds whose tests were deleted and builds already done are left out. Answers 202 with the job; read it with GET /build/purge/jobs/{id}. Only one such job runs at a time (409). Answers 200 with job null when no build qualifies. Replaces POST /admin/db/purge/strip-steps, which ran inside the request.",
+        "responses": {
+          "200": {
+            "description": "No build qualifies",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "job": {
+                      "type": "object",
+                      "nullable": true
+                    },
+                    "builds": {
                       "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The job was queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "job": {
+                      "type": "object",
+                      "description": "A purge job view with kind strip_steps"
+                    },
+                    "more": {
+                      "type": "boolean",
+                      "description": "true when more than 200,000 builds qualified: run it again when this job is done"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "untilDate is required or not a valid date"
+          },
+          "403": {
+            "description": "You don't have permission to perform this action"
+          },
+          "409": {
+            "description": "Steps are already being removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "job": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "untilDate"
+                ],
+                "properties": {
+                  "untilDate": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "Exclusive upper bound on the build start_time"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/build/purge/jobs": {
+      "get": {
+        "tags": [
+          "Build"
+        ],
+        "summary": "List purge jobs",
+        "description": "Requires authentication. Running jobs and recent finished ones (kept 7 days), newest first. The list never contains the build ids.",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "example": "string"
+                },
+                "enum": {
+                  "type": "array",
+                  "example": [
+                    "running",
+                    "done",
+                    "cancelled",
+                    "failed"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "example": "string"
+                },
+                "enum": {
+                  "type": "array",
+                  "example": [
+                    "manual",
+                    "retention",
+                    "emergency"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "description": "manual purges, scheduled data-retention runs, or emergency retention runs"
+          },
+          {
+            "name": "product",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "example": "integer"
+                },
+                "default": {
+                  "type": "number",
+                  "example": 20
+                },
+                "maximum": {
+                  "type": "number",
+                  "example": 100
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Purge jobs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "jobs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "source": {
+                            "type": "string",
+                            "enum": [
+                              "manual",
+                              "retention",
+                              "emergency"
+                            ]
+                          },
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "purge",
+                              "strip_steps"
+                            ],
+                            "description": "purge deletes tests and builds; strip_steps only takes the steps out of the tests (deleted_tests then counts the tests that lost their steps, builds_deleted the builds done)"
+                          },
+                          "until": {
+                            "type": "string",
+                            "format": "date-time",
+                            "nullable": true,
+                            "description": "strip_steps: only builds before this date"
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": [
+                              "running",
+                              "done",
+                              "cancelled",
+                              "failed"
+                            ]
+                          },
+                          "product": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "type": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "lane_key": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "total_builds": {
+                            "type": "integer"
+                          },
+                          "builds_deleted": {
+                            "type": "integer"
+                          },
+                          "total_tests": {
+                            "type": "integer",
+                            "nullable": true,
+                            "description": "An estimate from purge/calculate, only for the progress bar"
+                          },
+                          "deleted_tests": {
+                            "type": "integer"
+                          },
+                          "batches": {
+                            "type": "integer"
+                          },
+                          "avg_batch_ms": {
+                            "type": "integer",
+                            "nullable": true,
+                            "description": "Average time of one delete batch: the speed of the database"
+                          },
+                          "max_batch_ms": {
+                            "type": "integer"
+                          },
+                          "tests_per_second": {
+                            "type": "integer",
+                            "nullable": true
+                          },
+                          "slow": {
+                            "type": "boolean",
+                            "description": "A batch took over 10 seconds"
+                          },
+                          "cancel_requested": {
+                            "type": "boolean"
+                          },
+                          "started_by_name": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "started_at": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "finished_at": {
+                            "type": "string",
+                            "format": "date-time",
+                            "nullable": true
+                          },
+                          "error": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "dry_run": {
+                            "type": "boolean",
+                            "description": "Data retention: a run that only counts and deletes nothing"
+                          },
+                          "window_start": {
+                            "type": "string",
+                            "format": "date-time",
+                            "nullable": true
+                          },
+                          "window_end": {
+                            "type": "string",
+                            "format": "date-time",
+                            "nullable": true
+                          },
+                          "result": {
+                            "type": "object",
+                            "nullable": true,
+                            "description": "Data retention runs: { stop_reason (under_trigger | nothing_eligible | cap | window_ended | paused | cancelled | self_check_failed | no_quota | dry_run | error), usage_before_pct, usage_after_pct, data_size_before, data_size_after, bytes_deleted, builds_emptied, steps: [{ level, age_days, emergency, builds, tests }], self_check, kept_skipped, lane_protected_skipped, plan }"
+                          }
+                        }
+                      }
                     }
                   }
                 }
@@ -3201,25 +4216,380 @@
               }
             }
           }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "builds": {
-                    "type": "array",
-                    "items": {
+        }
+      }
+    },
+    "/build/purge/jobs/{id}": {
+      "get": {
+        "tags": [
+          "Build"
+        ],
+        "summary": "Get one purge job",
+        "description": "Requires authentication. Progress of one job: builds and tests deleted so far and the measured speed of the database.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The purge job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
                       "type": "string"
                     },
-                    "description": "Build IDs to delete (typically from purge/calculate)"
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "manual",
+                        "retention",
+                        "emergency"
+                      ]
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "purge",
+                        "strip_steps"
+                      ],
+                      "description": "purge deletes tests and builds; strip_steps only takes the steps out of the tests (deleted_tests then counts the tests that lost their steps, builds_deleted the builds done)"
+                    },
+                    "until": {
+                      "type": "string",
+                      "format": "date-time",
+                      "nullable": true,
+                      "description": "strip_steps: only builds before this date"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "running",
+                        "done",
+                        "cancelled",
+                        "failed"
+                      ]
+                    },
+                    "product": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "type": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "lane_key": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "total_builds": {
+                      "type": "integer"
+                    },
+                    "builds_deleted": {
+                      "type": "integer"
+                    },
+                    "total_tests": {
+                      "type": "integer",
+                      "nullable": true,
+                      "description": "An estimate from purge/calculate, only for the progress bar"
+                    },
+                    "deleted_tests": {
+                      "type": "integer"
+                    },
+                    "batches": {
+                      "type": "integer"
+                    },
+                    "avg_batch_ms": {
+                      "type": "integer",
+                      "nullable": true,
+                      "description": "Average time of one delete batch: the speed of the database"
+                    },
+                    "max_batch_ms": {
+                      "type": "integer"
+                    },
+                    "tests_per_second": {
+                      "type": "integer",
+                      "nullable": true
+                    },
+                    "slow": {
+                      "type": "boolean",
+                      "description": "A batch took over 10 seconds"
+                    },
+                    "cancel_requested": {
+                      "type": "boolean"
+                    },
+                    "started_by_name": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "started_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "finished_at": {
+                      "type": "string",
+                      "format": "date-time",
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "dry_run": {
+                      "type": "boolean",
+                      "description": "Data retention: a run that only counts and deletes nothing"
+                    },
+                    "window_start": {
+                      "type": "string",
+                      "format": "date-time",
+                      "nullable": true
+                    },
+                    "window_end": {
+                      "type": "string",
+                      "format": "date-time",
+                      "nullable": true
+                    },
+                    "result": {
+                      "type": "object",
+                      "nullable": true,
+                      "description": "Data retention runs: { stop_reason (under_trigger | nothing_eligible | cap | window_ended | paused | cancelled | self_check_failed | no_quota | dry_run | error), usage_before_pct, usage_after_pct, data_size_before, data_size_after, bytes_deleted, builds_emptied, steps: [{ level, age_days, emergency, builds, tests }], self_check, kept_skipped, lane_protected_skipped, plan }"
+                    }
                   }
-                },
-                "required": [
-                  "builds"
-                ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden - role lacks permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Purge job not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/build/purge/jobs/{id}/cancel": {
+      "post": {
+        "tags": [
+          "Build"
+        ],
+        "summary": "Cancel a running purge job",
+        "description": "Requires authentication. Requires delete permission on build (admin only). The job stops before its next batch; what is already deleted stays deleted.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The job, with cancel_requested set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "manual",
+                        "retention",
+                        "emergency"
+                      ]
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "purge",
+                        "strip_steps"
+                      ],
+                      "description": "purge deletes tests and builds; strip_steps only takes the steps out of the tests (deleted_tests then counts the tests that lost their steps, builds_deleted the builds done)"
+                    },
+                    "until": {
+                      "type": "string",
+                      "format": "date-time",
+                      "nullable": true,
+                      "description": "strip_steps: only builds before this date"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "running",
+                        "done",
+                        "cancelled",
+                        "failed"
+                      ]
+                    },
+                    "product": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "type": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "lane_key": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "total_builds": {
+                      "type": "integer"
+                    },
+                    "builds_deleted": {
+                      "type": "integer"
+                    },
+                    "total_tests": {
+                      "type": "integer",
+                      "nullable": true,
+                      "description": "An estimate from purge/calculate, only for the progress bar"
+                    },
+                    "deleted_tests": {
+                      "type": "integer"
+                    },
+                    "batches": {
+                      "type": "integer"
+                    },
+                    "avg_batch_ms": {
+                      "type": "integer",
+                      "nullable": true,
+                      "description": "Average time of one delete batch: the speed of the database"
+                    },
+                    "max_batch_ms": {
+                      "type": "integer"
+                    },
+                    "tests_per_second": {
+                      "type": "integer",
+                      "nullable": true
+                    },
+                    "slow": {
+                      "type": "boolean",
+                      "description": "A batch took over 10 seconds"
+                    },
+                    "cancel_requested": {
+                      "type": "boolean"
+                    },
+                    "started_by_name": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "started_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "finished_at": {
+                      "type": "string",
+                      "format": "date-time",
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "dry_run": {
+                      "type": "boolean",
+                      "description": "Data retention: a run that only counts and deletes nothing"
+                    },
+                    "window_start": {
+                      "type": "string",
+                      "format": "date-time",
+                      "nullable": true
+                    },
+                    "window_end": {
+                      "type": "string",
+                      "format": "date-time",
+                      "nullable": true
+                    },
+                    "result": {
+                      "type": "object",
+                      "nullable": true,
+                      "description": "Data retention runs: { stop_reason (under_trigger | nothing_eligible | cap | window_ended | paused | cancelled | self_check_failed | no_quota | dry_run | error), usage_before_pct, usage_after_pct, data_size_before, data_size_after, bytes_deleted, builds_emptied, steps: [{ level, age_days, emergency, builds, tests }], self_check, kept_skipped, lane_protected_skipped, plan }"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden - role lacks permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Purge job not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The purge job is not running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
               }
             }
           }
@@ -3530,6 +4900,10 @@
                     "type": "string",
                     "format": "date-time",
                     "description": "start_time < untilDate"
+                  },
+                  "keptOnly": {
+                    "type": "boolean",
+                    "description": "true: only builds that were kept (Keep a build), over all pages"
                   },
                   "sort": {
                     "type": "object",
@@ -7185,6 +8559,10 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "truncated": {
+                      "type": "boolean",
+                      "description": "True when a read stopped at the 50000-row limit, so the numbers cover only part of the data. False otherwise."
+                    },
                     "period": {
                       "type": "object",
                       "properties": {
@@ -7645,6 +9023,10 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "truncated": {
+                      "type": "boolean",
+                      "description": "True when a read stopped at the 50000-row limit, so the numbers cover only part of the data. False otherwise."
+                    },
                     "period": {
                       "type": "object",
                       "properties": {
@@ -8015,6 +9397,10 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "truncated": {
+                      "type": "boolean",
+                      "description": "True when a read stopped at the 50000-row limit, so the numbers cover only part of the data. False otherwise."
+                    },
                     "period": {
                       "type": "object",
                       "properties": {
@@ -8590,7 +9976,7 @@
           "Insights"
         ],
         "summary": "Flaky test candidates",
-        "description": "Requires authentication. Tests that switch between pass and fail in the period. A flip is a change PASS to FAIL or back between two consecutive runs of the same test (uid in a product and type), ordered by build start time, over the builds read (a sample unless exact); only PASS, FAIL and RERUN_PASS runs that are not reruns count. A candidate has 5 or more runs, 2 or more flips, a failure, and a fail rate under 0.9. Tests in quarantine now are flagged, not dropped. A community licence may ask for 31 days at most; a longer period answers 403.",
+        "description": "Requires authentication. Tests that switch between pass and fail in the period. A flip is a change PASS to FAIL or back between two consecutive runs of the same test (uid in a product and type), ordered by build start time, over the builds read (a sample unless exact); only PASS, FAIL and RERUN_PASS runs that are not reruns count. A candidate has 5 or more runs, 2 or more flips, a failure, and a fail rate under 0.9. Tests in quarantine now are flagged, not dropped. Retries are counted separately: retryRecovered is the number of builds where the test failed its first attempt and passed on a retry (a rerun result, is_rerun true; a manual override to pass is not a retry), and recoveredByRetry lists tests with 2 or more such builds that are not candidates. A community licence may ask for 31 days at most; a longer period answers 403.",
         "parameters": [
           {
             "name": "since",
@@ -8768,6 +10154,43 @@
                           "quarantined": {
                             "type": "boolean",
                             "description": "In quarantine now."
+                          },
+                          "retryRecovered": {
+                            "type": "integer",
+                            "description": "Builds where the test failed its first attempt and passed on a retry."
+                          }
+                        }
+                      }
+                    },
+                    "recoveredCount": {
+                      "type": "integer",
+                      "description": "All tests recovered by retry in 2 or more builds that are not candidates (the list is capped at 50)."
+                    },
+                    "recoveredByRetry": {
+                      "type": "array",
+                      "description": "Most recovered builds first, at most 50.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "uid": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "product": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "type": "string"
+                          },
+                          "retryRecovered": {
+                            "type": "integer",
+                            "description": "Builds where the test failed its first attempt and passed on a retry."
+                          },
+                          "quarantined": {
+                            "type": "boolean",
+                            "description": "In quarantine now."
                           }
                         }
                       }
@@ -8885,6 +10308,10 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "truncated": {
+                      "type": "boolean",
+                      "description": "True when a read stopped at the 50000-row limit, so the numbers cover only part of the data. False otherwise."
+                    },
                     "period": {
                       "type": "object",
                       "properties": {
@@ -9034,6 +10461,10 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "truncated": {
+                      "type": "boolean",
+                      "description": "True when a read stopped at the 50000-row limit, so the numbers cover only part of the data. False otherwise."
+                    },
                     "asOf": {
                       "type": "string",
                       "format": "date-time"
@@ -14092,6 +15523,49 @@
                           "nullable": true
                         }
                       }
+                    },
+                    "usage": {
+                      "type": "object",
+                      "description": "How full the database is, by DATA size (collStats size plus index size of builds and tests), not file size, against the data-retention quota",
+                      "properties": {
+                        "dataSize": {
+                          "type": "integer"
+                        },
+                        "storageSize": {
+                          "type": "integer"
+                        },
+                        "indexSize": {
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "type": "number",
+                          "nullable": true,
+                          "description": "file size over data size; the value stored when the quota was first set wins"
+                        },
+                        "limitMb": {
+                          "type": "number",
+                          "nullable": true,
+                          "description": "the quota (data size, MB); null when none is set"
+                        },
+                        "usagePct": {
+                          "type": "number",
+                          "nullable": true
+                        },
+                        "suggestedQuotaMb": {
+                          "type": "integer",
+                          "nullable": true,
+                          "description": "disk_limit_mb / ratio, less 5%; null without a disk size"
+                        },
+                        "warningLevel": {
+                          "type": "string",
+                          "enum": [
+                            "ok",
+                            "warn",
+                            "critical"
+                          ],
+                          "description": "warn above 80%, critical above 95%"
+                        }
+                      }
                     }
                   }
                 }
@@ -14176,7 +15650,7 @@
           "DbStats"
         ],
         "summary": "Estimate space freed by stripping steps from tests before a date",
-        "description": "Requires read permission on the setting component. Sampled estimate (up to 300 tests) of the step data (setup/body/teardown) size.",
+        "description": "Requires read permission on the setting component. Estimate of the bytes of step data (setup, body, teardown) that POST /build/purge/strip-steps would remove, from a random sample of 1,500 tests of the whole collection (only some tests carry steps). Kept builds are left out. It can be off by up to about half, because a few tests carry most of the steps (measured on a 40 GB copy: from minus 36% to plus 48% over repeated runs).",
         "responses": {
           "200": {
             "description": "Estimate",
@@ -14194,6 +15668,10 @@
                     "sizeFormatted": {
                       "type": "string"
                     },
+                    "kept_tests_skipped": {
+                      "type": "integer",
+                      "description": "Tests of kept builds before the date, which are never touched"
+                    },
                     "note": {
                       "type": "string"
                     }
@@ -14204,58 +15682,6 @@
           },
           "400": {
             "description": "Missing or invalid parameter"
-          },
-          "403": {
-            "description": "You don't have permission to perform this action"
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "untilDate"
-                ],
-                "properties": {
-                  "untilDate": {
-                    "type": "string",
-                    "format": "date-time",
-                    "description": "Exclusive upper bound on test start_time"
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/admin/db/purge/strip-steps": {
-      "post": {
-        "tags": [
-          "DbStats"
-        ],
-        "summary": "Remove steps from all tests before a date",
-        "description": "Admin only. Unsets setup, body and teardown on every test whose start_time is before untilDate. Destructive.",
-        "responses": {
-          "200": {
-            "description": "Purge result",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "modifiedCount": {
-                      "type": "integer"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "untilDate is required or not a valid date"
           },
           "403": {
             "description": "You don't have permission to perform this action"
@@ -21471,6 +22897,845 @@
                     "description": "Test uids whose created auto-triage record should be promoted (ttl -1: no review period, kept only while within the lane source age limit) even if not a token match. Only applies when dryRun=false."
                   }
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/setting/retention/config": {
+      "get": {
+        "tags": [
+          "Data Retention"
+        ],
+        "summary": "Data retention: settings, usage and state",
+        "description": "Admin only. Needs the data-retention plugin. Answers 200 with licensed false when the licence has no data-retention feature; the routes that change anything then answer 403. The runs themselves are PurgeJob records: GET /build/purge/jobs?source=retention.",
+        "responses": {
+          "200": {
+            "description": "Settings, usage by data size, the window, the speed presets and the fixed limits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "enabled_by_env": {
+                      "type": "boolean",
+                      "description": "UREPORT_AUTO_CLEANUP_ENABLED is true on the server"
+                    },
+                    "licensed": {
+                      "type": "boolean"
+                    },
+                    "settings": {
+                      "type": "object",
+                      "properties": {
+                        "db_storage_limit_mb": {
+                          "type": "integer",
+                          "nullable": true,
+                          "description": "The quota as a DATA size in MB (collStats size plus index size), not the file size. Null: not set, retention does nothing."
+                        },
+                        "disk_limit_mb": {
+                          "type": "integer",
+                          "nullable": true,
+                          "description": "Optional. Only used to suggest a quota: disk / ratio, less 5%."
+                        },
+                        "trigger_pct": {
+                          "type": "number",
+                          "default": 90,
+                          "description": "Cleanup runs only at or above this share of the quota (50 to 99, so a typo cannot start deleting at once)."
+                        },
+                        "emergency_pct": {
+                          "type": "number",
+                          "default": 97,
+                          "description": "If usage is still at or above this after all three levels at the configured ages, the ages step down. From 90 to 100, above trigger_pct."
+                        },
+                        "steps_days": {
+                          "type": "integer",
+                          "default": 30,
+                          "description": "Level 0: the steps (setup, body, teardown) of the tests of builds older than this are removed; the test rows stay. Whole days from 7 to 90, not above tests_days."
+                        },
+                        "tests_days": {
+                          "type": "integer",
+                          "default": 90,
+                          "description": "Level 1: tests of builds older than this are deleted (whole days from 7 to 730)."
+                        },
+                        "builds_days": {
+                          "type": "integer",
+                          "default": 180,
+                          "description": "Level 2: build records older than this are deleted (whole days from 30 to 3650, not below tests_days)."
+                        },
+                        "keep_newest_per_lane": {
+                          "type": "integer",
+                          "default": 5,
+                          "description": "The newest N builds of every lane (with their tests) are never deleted, not even in an emergency."
+                        },
+                        "speed": {
+                          "type": "string",
+                          "enum": [
+                            "gentle",
+                            "normal",
+                            "fast"
+                          ],
+                          "default": "gentle"
+                        },
+                        "window_start": {
+                          "type": "string",
+                          "default": "01:00",
+                          "description": "Time of day, HH:MM, in the time zone below."
+                        },
+                        "timezone": {
+                          "type": "string",
+                          "default": "UTC",
+                          "description": "IANA zone name, e.g. America/Toronto. The window follows daylight saving."
+                        },
+                        "max_run_minutes": {
+                          "type": "integer",
+                          "default": 60,
+                          "description": "5 to 720."
+                        },
+                        "paused": {
+                          "type": "boolean",
+                          "default": false
+                        },
+                        "confirmed_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "nullable": true,
+                          "description": "Read only. Until an admin confirms, every run is a dry run."
+                        },
+                        "ratio": {
+                          "type": "number",
+                          "nullable": true,
+                          "description": "Read only. File size over data size, measured once when the quota is first set."
+                        },
+                        "ratio_measured_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "nullable": true
+                        }
+                      }
+                    },
+                    "defaults": {
+                      "type": "object",
+                      "properties": {
+                        "db_storage_limit_mb": {
+                          "type": "integer",
+                          "nullable": true,
+                          "description": "The quota as a DATA size in MB (collStats size plus index size), not the file size. Null: not set, retention does nothing."
+                        },
+                        "disk_limit_mb": {
+                          "type": "integer",
+                          "nullable": true,
+                          "description": "Optional. Only used to suggest a quota: disk / ratio, less 5%."
+                        },
+                        "trigger_pct": {
+                          "type": "number",
+                          "default": 90,
+                          "description": "Cleanup runs only at or above this share of the quota (50 to 99, so a typo cannot start deleting at once)."
+                        },
+                        "emergency_pct": {
+                          "type": "number",
+                          "default": 97,
+                          "description": "If usage is still at or above this after all three levels at the configured ages, the ages step down. From 90 to 100, above trigger_pct."
+                        },
+                        "steps_days": {
+                          "type": "integer",
+                          "default": 30,
+                          "description": "Level 0: the steps (setup, body, teardown) of the tests of builds older than this are removed; the test rows stay. Whole days from 7 to 90, not above tests_days."
+                        },
+                        "tests_days": {
+                          "type": "integer",
+                          "default": 90,
+                          "description": "Level 1: tests of builds older than this are deleted (whole days from 7 to 730)."
+                        },
+                        "builds_days": {
+                          "type": "integer",
+                          "default": 180,
+                          "description": "Level 2: build records older than this are deleted (whole days from 30 to 3650, not below tests_days)."
+                        },
+                        "keep_newest_per_lane": {
+                          "type": "integer",
+                          "default": 5,
+                          "description": "The newest N builds of every lane (with their tests) are never deleted, not even in an emergency."
+                        },
+                        "speed": {
+                          "type": "string",
+                          "enum": [
+                            "gentle",
+                            "normal",
+                            "fast"
+                          ],
+                          "default": "gentle"
+                        },
+                        "window_start": {
+                          "type": "string",
+                          "default": "01:00",
+                          "description": "Time of day, HH:MM, in the time zone below."
+                        },
+                        "timezone": {
+                          "type": "string",
+                          "default": "UTC",
+                          "description": "IANA zone name, e.g. America/Toronto. The window follows daylight saving."
+                        },
+                        "max_run_minutes": {
+                          "type": "integer",
+                          "default": 60,
+                          "description": "5 to 720."
+                        },
+                        "paused": {
+                          "type": "boolean",
+                          "default": false
+                        },
+                        "confirmed_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "nullable": true,
+                          "description": "Read only. Until an admin confirms, every run is a dry run."
+                        },
+                        "ratio": {
+                          "type": "number",
+                          "nullable": true,
+                          "description": "Read only. File size over data size, measured once when the quota is first set."
+                        },
+                        "ratio_measured_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "nullable": true
+                        }
+                      }
+                    },
+                    "usage": {
+                      "type": "object",
+                      "description": "Same shape as usage on GET /admin/db/stats"
+                    },
+                    "window": {
+                      "type": "object",
+                      "nullable": true,
+                      "properties": {
+                        "local": {
+                          "type": "string"
+                        },
+                        "timezone": {
+                          "type": "string"
+                        },
+                        "utc": {
+                          "type": "string",
+                          "description": "The start in UTC today, HH:MM"
+                        },
+                        "windowStart": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      }
+                    },
+                    "speeds": {
+                      "type": "object",
+                      "description": "gentle, normal, fast: { max_batch, base_pause_ms, pause_factor, daily_cap_pct }"
+                    },
+                    "fixed": {
+                      "type": "object",
+                      "description": "min_test_days 7, min_steps_days 7, min_build_days 30, min_trigger_pct 50, min_emergency_pct 90, steps_ladder [14,7], tests_ladder [60,30,14,7], builds_ladder [90,60,30]"
+                    },
+                    "running": {
+                      "type": "object",
+                      "nullable": true,
+                      "description": "The run in progress, as a purge job view"
+                    },
+                    "last_run": {
+                      "type": "object",
+                      "nullable": true
+                    },
+                    "dry_runs": {
+                      "type": "integer",
+                      "description": "Finished dry runs, previews included"
+                    },
+                    "warnings": {
+                      "type": "array",
+                      "description": "Where the cleanup can leave a feature with less history than it needs. Today: quarantine rules (per product and type) whose window of builds is larger than the builds that keep their tests (kind builds_window), or whose max_window_days is above tests_days (kind days_window).",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "builds_window",
+                              "days_window"
+                            ]
+                          },
+                          "product": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "type": "string"
+                          },
+                          "window_builds": {
+                            "type": "integer"
+                          },
+                          "available_builds": {
+                            "type": "integer"
+                          },
+                          "window_days": {
+                            "type": "integer"
+                          },
+                          "tests_days": {
+                            "type": "integer"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "You don't have permission to perform this action"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Data Retention"
+        ],
+        "summary": "Change the data retention settings",
+        "description": "Admin only, needs the licence feature. Only the listed fields can be changed (confirmed_at and ratio cannot). The first time a quota is saved, the ratio of file size to data size is measured and stored. Writes an audit entry.",
+        "responses": {
+          "200": {
+            "description": "The settings after the change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "settings": {
+                      "type": "object",
+                      "properties": {
+                        "db_storage_limit_mb": {
+                          "type": "integer",
+                          "nullable": true,
+                          "description": "The quota as a DATA size in MB (collStats size plus index size), not the file size. Null: not set, retention does nothing."
+                        },
+                        "disk_limit_mb": {
+                          "type": "integer",
+                          "nullable": true,
+                          "description": "Optional. Only used to suggest a quota: disk / ratio, less 5%."
+                        },
+                        "trigger_pct": {
+                          "type": "number",
+                          "default": 90,
+                          "description": "Cleanup runs only at or above this share of the quota (50 to 99, so a typo cannot start deleting at once)."
+                        },
+                        "emergency_pct": {
+                          "type": "number",
+                          "default": 97,
+                          "description": "If usage is still at or above this after all three levels at the configured ages, the ages step down. From 90 to 100, above trigger_pct."
+                        },
+                        "steps_days": {
+                          "type": "integer",
+                          "default": 30,
+                          "description": "Level 0: the steps (setup, body, teardown) of the tests of builds older than this are removed; the test rows stay. Whole days from 7 to 90, not above tests_days."
+                        },
+                        "tests_days": {
+                          "type": "integer",
+                          "default": 90,
+                          "description": "Level 1: tests of builds older than this are deleted (whole days from 7 to 730)."
+                        },
+                        "builds_days": {
+                          "type": "integer",
+                          "default": 180,
+                          "description": "Level 2: build records older than this are deleted (whole days from 30 to 3650, not below tests_days)."
+                        },
+                        "keep_newest_per_lane": {
+                          "type": "integer",
+                          "default": 5,
+                          "description": "The newest N builds of every lane (with their tests) are never deleted, not even in an emergency."
+                        },
+                        "speed": {
+                          "type": "string",
+                          "enum": [
+                            "gentle",
+                            "normal",
+                            "fast"
+                          ],
+                          "default": "gentle"
+                        },
+                        "window_start": {
+                          "type": "string",
+                          "default": "01:00",
+                          "description": "Time of day, HH:MM, in the time zone below."
+                        },
+                        "timezone": {
+                          "type": "string",
+                          "default": "UTC",
+                          "description": "IANA zone name, e.g. America/Toronto. The window follows daylight saving."
+                        },
+                        "max_run_minutes": {
+                          "type": "integer",
+                          "default": 60,
+                          "description": "5 to 720."
+                        },
+                        "paused": {
+                          "type": "boolean",
+                          "default": false
+                        },
+                        "confirmed_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "nullable": true,
+                          "description": "Read only. Until an admin confirms, every run is a dry run."
+                        },
+                        "ratio": {
+                          "type": "number",
+                          "nullable": true,
+                          "description": "Read only. File size over data size, measured once when the quota is first set."
+                        },
+                        "ratio_measured_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "nullable": true
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Every problem found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "errors": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "You don't have permission, or the licence has no data-retention feature"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "db_storage_limit_mb": {
+                    "type": "integer",
+                    "nullable": true,
+                    "description": "The quota as a DATA size in MB (collStats size plus index size), not the file size. Null: not set, retention does nothing."
+                  },
+                  "disk_limit_mb": {
+                    "type": "integer",
+                    "nullable": true,
+                    "description": "Optional. Only used to suggest a quota: disk / ratio, less 5%."
+                  },
+                  "trigger_pct": {
+                    "type": "number",
+                    "default": 90,
+                    "description": "Cleanup runs only at or above this share of the quota (50 to 99, so a typo cannot start deleting at once)."
+                  },
+                  "emergency_pct": {
+                    "type": "number",
+                    "default": 97,
+                    "description": "If usage is still at or above this after all three levels at the configured ages, the ages step down. From 90 to 100, above trigger_pct."
+                  },
+                  "steps_days": {
+                    "type": "integer",
+                    "default": 30,
+                    "description": "Level 0: the steps (setup, body, teardown) of the tests of builds older than this are removed; the test rows stay. Whole days from 7 to 90, not above tests_days."
+                  },
+                  "tests_days": {
+                    "type": "integer",
+                    "default": 90,
+                    "description": "Level 1: tests of builds older than this are deleted (whole days from 7 to 730)."
+                  },
+                  "builds_days": {
+                    "type": "integer",
+                    "default": 180,
+                    "description": "Level 2: build records older than this are deleted (whole days from 30 to 3650, not below tests_days)."
+                  },
+                  "keep_newest_per_lane": {
+                    "type": "integer",
+                    "default": 5,
+                    "description": "The newest N builds of every lane (with their tests) are never deleted, not even in an emergency."
+                  },
+                  "speed": {
+                    "type": "string",
+                    "enum": [
+                      "gentle",
+                      "normal",
+                      "fast"
+                    ],
+                    "default": "gentle"
+                  },
+                  "window_start": {
+                    "type": "string",
+                    "default": "01:00",
+                    "description": "Time of day, HH:MM, in the time zone below."
+                  },
+                  "timezone": {
+                    "type": "string",
+                    "default": "UTC",
+                    "description": "IANA zone name, e.g. America/Toronto. The window follows daylight saving."
+                  },
+                  "max_run_minutes": {
+                    "type": "integer",
+                    "default": 60,
+                    "description": "5 to 720."
+                  },
+                  "paused": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "confirmed_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "nullable": true,
+                    "description": "Read only. Until an admin confirms, every run is a dry run."
+                  },
+                  "ratio": {
+                    "type": "number",
+                    "nullable": true,
+                    "description": "Read only. File size over data size, measured once when the quota is first set."
+                  },
+                  "ratio_measured_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "nullable": true
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/setting/retention/preview": {
+      "post": {
+        "tags": [
+          "Data Retention"
+        ],
+        "summary": "Preview: a dry run that counts what a run would delete",
+        "description": "Admin only, needs the licence feature and a quota. Starts a dry run in the background and answers 202 with the job; read it with GET /build/purge/jobs/{id}. Its result.plan has level0 {age_days, builds, tests, bytes} (the steps of those tests), level1 {age_days, builds, tests, bytes} (the rest of those tests, net of the steps), level2 {age_days, builds, bytes}, usage after each level, would_run_level1, would_run_level2, would_need_emergency and the emergency steps, kept_skipped, lane_protected_skipped, bytes_total (the most the rules allow) and bytes_expected (what a real run frees before it stops at the trigger level; null without a quota) and days_to_drain at the chosen speed. Deletes nothing. A preview does not count as the run of the night.",
+        "responses": {
+          "202": {
+            "description": "The dry run was started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "job": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No quota set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "errors": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "You don't have permission, or the licence has no data-retention feature"
+          },
+          "409": {
+            "description": "A retention run is already running"
+          }
+        }
+      }
+    },
+    "/setting/retention/confirm": {
+      "post": {
+        "tags": [
+          "Data Retention"
+        ],
+        "summary": "Confirm: from now on runs delete for real",
+        "description": "Admin only, needs the licence feature. Until this is called every run (scheduled or emergency) is a dry run. Needs at least one finished dry run (a preview counts). Writes an audit entry.",
+        "responses": {
+          "200": {
+            "description": "The settings with confirmed_at",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "settings": {
+                      "type": "object",
+                      "properties": {
+                        "db_storage_limit_mb": {
+                          "type": "integer",
+                          "nullable": true,
+                          "description": "The quota as a DATA size in MB (collStats size plus index size), not the file size. Null: not set, retention does nothing."
+                        },
+                        "disk_limit_mb": {
+                          "type": "integer",
+                          "nullable": true,
+                          "description": "Optional. Only used to suggest a quota: disk / ratio, less 5%."
+                        },
+                        "trigger_pct": {
+                          "type": "number",
+                          "default": 90,
+                          "description": "Cleanup runs only at or above this share of the quota (50 to 99, so a typo cannot start deleting at once)."
+                        },
+                        "emergency_pct": {
+                          "type": "number",
+                          "default": 97,
+                          "description": "If usage is still at or above this after all three levels at the configured ages, the ages step down. From 90 to 100, above trigger_pct."
+                        },
+                        "steps_days": {
+                          "type": "integer",
+                          "default": 30,
+                          "description": "Level 0: the steps (setup, body, teardown) of the tests of builds older than this are removed; the test rows stay. Whole days from 7 to 90, not above tests_days."
+                        },
+                        "tests_days": {
+                          "type": "integer",
+                          "default": 90,
+                          "description": "Level 1: tests of builds older than this are deleted (whole days from 7 to 730)."
+                        },
+                        "builds_days": {
+                          "type": "integer",
+                          "default": 180,
+                          "description": "Level 2: build records older than this are deleted (whole days from 30 to 3650, not below tests_days)."
+                        },
+                        "keep_newest_per_lane": {
+                          "type": "integer",
+                          "default": 5,
+                          "description": "The newest N builds of every lane (with their tests) are never deleted, not even in an emergency."
+                        },
+                        "speed": {
+                          "type": "string",
+                          "enum": [
+                            "gentle",
+                            "normal",
+                            "fast"
+                          ],
+                          "default": "gentle"
+                        },
+                        "window_start": {
+                          "type": "string",
+                          "default": "01:00",
+                          "description": "Time of day, HH:MM, in the time zone below."
+                        },
+                        "timezone": {
+                          "type": "string",
+                          "default": "UTC",
+                          "description": "IANA zone name, e.g. America/Toronto. The window follows daylight saving."
+                        },
+                        "max_run_minutes": {
+                          "type": "integer",
+                          "default": 60,
+                          "description": "5 to 720."
+                        },
+                        "paused": {
+                          "type": "boolean",
+                          "default": false
+                        },
+                        "confirmed_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "nullable": true,
+                          "description": "Read only. Until an admin confirms, every run is a dry run."
+                        },
+                        "ratio": {
+                          "type": "number",
+                          "nullable": true,
+                          "description": "Read only. File size over data size, measured once when the quota is first set."
+                        },
+                        "ratio_measured_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "nullable": true
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "You don't have permission, or the licence has no data-retention feature"
+          },
+          "409": {
+            "description": "Run a Preview first"
+          }
+        }
+      }
+    },
+    "/setting/retention/pause": {
+      "post": {
+        "tags": [
+          "Data Retention"
+        ],
+        "summary": "Pause or resume data retention",
+        "description": "Admin only, needs the licence feature. A running run stops before its next batch (stop_reason paused). Writes an audit entry.",
+        "responses": {
+          "200": {
+            "description": "The settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "settings": {
+                      "type": "object",
+                      "properties": {
+                        "db_storage_limit_mb": {
+                          "type": "integer",
+                          "nullable": true,
+                          "description": "The quota as a DATA size in MB (collStats size plus index size), not the file size. Null: not set, retention does nothing."
+                        },
+                        "disk_limit_mb": {
+                          "type": "integer",
+                          "nullable": true,
+                          "description": "Optional. Only used to suggest a quota: disk / ratio, less 5%."
+                        },
+                        "trigger_pct": {
+                          "type": "number",
+                          "default": 90,
+                          "description": "Cleanup runs only at or above this share of the quota (50 to 99, so a typo cannot start deleting at once)."
+                        },
+                        "emergency_pct": {
+                          "type": "number",
+                          "default": 97,
+                          "description": "If usage is still at or above this after all three levels at the configured ages, the ages step down. From 90 to 100, above trigger_pct."
+                        },
+                        "steps_days": {
+                          "type": "integer",
+                          "default": 30,
+                          "description": "Level 0: the steps (setup, body, teardown) of the tests of builds older than this are removed; the test rows stay. Whole days from 7 to 90, not above tests_days."
+                        },
+                        "tests_days": {
+                          "type": "integer",
+                          "default": 90,
+                          "description": "Level 1: tests of builds older than this are deleted (whole days from 7 to 730)."
+                        },
+                        "builds_days": {
+                          "type": "integer",
+                          "default": 180,
+                          "description": "Level 2: build records older than this are deleted (whole days from 30 to 3650, not below tests_days)."
+                        },
+                        "keep_newest_per_lane": {
+                          "type": "integer",
+                          "default": 5,
+                          "description": "The newest N builds of every lane (with their tests) are never deleted, not even in an emergency."
+                        },
+                        "speed": {
+                          "type": "string",
+                          "enum": [
+                            "gentle",
+                            "normal",
+                            "fast"
+                          ],
+                          "default": "gentle"
+                        },
+                        "window_start": {
+                          "type": "string",
+                          "default": "01:00",
+                          "description": "Time of day, HH:MM, in the time zone below."
+                        },
+                        "timezone": {
+                          "type": "string",
+                          "default": "UTC",
+                          "description": "IANA zone name, e.g. America/Toronto. The window follows daylight saving."
+                        },
+                        "max_run_minutes": {
+                          "type": "integer",
+                          "default": 60,
+                          "description": "5 to 720."
+                        },
+                        "paused": {
+                          "type": "boolean",
+                          "default": false
+                        },
+                        "confirmed_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "nullable": true,
+                          "description": "Read only. Until an admin confirms, every run is a dry run."
+                        },
+                        "ratio": {
+                          "type": "number",
+                          "nullable": true,
+                          "description": "Read only. File size over data size, measured once when the quota is first set."
+                        },
+                        "ratio_measured_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "nullable": true
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "paused must be true or false",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "errors": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "You don't have permission, or the licence has no data-retention feature"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "paused": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "paused"
+                ]
               }
             }
           }

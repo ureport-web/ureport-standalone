@@ -22,6 +22,7 @@ assignmentRows = []
 userRows = []
 userReadError = null
 queries = { live: [], history: [], triage: [], assignment: [], users: [], selects: [] }
+sorts = []
 readError = null
 
 fakeModel = (name, rows, error = -> readError) ->
@@ -29,6 +30,7 @@ fakeModel = (name, rows, error = -> readError) ->
     queries[name].push query
     chain =
       select: (fields) -> queries.selects.push(fields); chain
+      sort: (order) -> sorts.push(order); chain
       limit: -> chain
       lean: -> chain
       exec: (cb) -> if error() then cb(error()) else cb(null, rows())
@@ -127,6 +129,16 @@ describe 'GET /api/insights/quarantine', ->
       day('2026-03-03').outcomes.entered.should.equal 1
       day('2026-03-02').outcomes.entered.should.equal 0
 
+  it 'says when a read stopped at the row limit, and counts only the rows within it', ->
+    stay = { uid: 'a', product: 'shop', type: 'ui', rule_name: 'r', is_active: true, is_exempt: false, cycle: 1, quarantined_at: new Date('2026-03-03T00:00:00Z') }
+    liveRows = (stay for i in [0..50000])
+    get("/api/insights/quarantine?#{period}").then (res) ->
+      res.body.truncated.should.equal true
+      res.body.activeNow.should.equal 50000
+
+  it 'is not truncated below the row limit', ->
+    get("/api/insights/quarantine?#{period}").then (res) -> res.body.truncated.should.equal false
+
   it 'passes a read error on', ->
     readError = new Error('db down')
     get("/api/insights/quarantine?#{period}").then (res) ->
@@ -154,6 +166,22 @@ describe 'GET /api/insights/quarantine', ->
       setLicense(true)
       get('/api/insights/quarantine').then (res) -> res.status.should.equal 200
 
+
+describe 'the reads of whole collections', ->
+  after -> invalidateCache()
+
+  it 'read the newest records first, so a read over the row limit drops the oldest', ->
+    setLicense(false)
+    sorts = []
+    period = 'since=2026-03-01&until=2026-03-08'
+    # quarantine reads two collections, triage one, assignment one, overlap three
+    get("/api/insights/quarantine?#{period}")
+      .then -> get("/api/insights/triage?#{period}")
+      .then -> get("/api/insights/assignment?#{period}")
+      .then -> get('/api/insights/overlap')
+      .then ->
+        sorts.length.should.equal 2 + 1 + 1 + 3
+        s.should.eql { _id: -1 } for s in sorts
 
 describe 'GET /api/insights/triage', ->
 
@@ -212,6 +240,17 @@ describe 'GET /api/insights/triage', ->
       res.body.triaged.should.equal 1
       res.body.byLane.length.should.equal 2
 
+  it 'says when the read stopped at the row limit', ->
+    triageRows = (row({}) for i in [0..50000])
+    userRows = [{ _id: 'u1', username: 'alice' }]
+    get("/api/insights/triage?#{period}").then (res) ->
+      res.body.truncated.should.equal true
+
+  it 'is not truncated below the row limit', ->
+    triageRows = [row({})]
+    userRows = [{ _id: 'u1', username: 'alice' }]
+    get("/api/insights/triage?#{period}").then (res) -> res.body.truncated.should.equal false
+
   it 'passes a read error on', ->
     readError = new Error('db down')
     get("/api/insights/triage?#{period}").then (res) ->
@@ -266,6 +305,15 @@ describe 'GET /api/insights/assignment', ->
       day = (start) -> res.body.series.buckets.filter((b) -> b.start is start)[0]
       day('2026-03-03').outcomes.open.should.equal 1
 
+  it 'says when the read stopped at the row limit', ->
+    assignmentRows = (row({}) for i in [0..50000])
+    get("/api/insights/assignment?#{period}").then (res) ->
+      res.body.truncated.should.equal true
+
+  it 'is not truncated below the row limit', ->
+    assignmentRows = [row({})]
+    get("/api/insights/assignment?#{period}").then (res) -> res.body.truncated.should.equal false
+
   it 'passes a read error on', ->
     readError = new Error('db down')
     get("/api/insights/assignment?#{period}").then (res) ->
@@ -319,6 +367,14 @@ describe 'GET /api/insights/overlap', ->
     get('/api/insights/overlap?since=2020-01-01&until=2026-04-01').then (res) ->
       res.status.should.equal 200
       setLicense(false)
+
+  it 'says when any of its three reads stopped at the row limit', ->
+    assignmentRows = ({ uid: 'a', product: 'shop', type: 'ui', username: 'alice', state: 'OPEN', assign_at: new Date('2026-03-03T00:00:00Z') } for i in [0..50000])
+    get('/api/insights/overlap').then (res) ->
+      res.body.truncated.should.equal true
+
+  it 'is not truncated below the row limit', ->
+    get('/api/insights/overlap').then (res) -> res.body.truncated.should.equal false
 
   it 'passes a read error on', ->
     readError = new Error('db down')

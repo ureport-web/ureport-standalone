@@ -261,13 +261,13 @@ if (config !== undefined) {
 
     // Read-only POST paths with dynamic segments (pagination, history, AI analysis).
     const DEMO_POST_ALLOWED_PATTERNS = [
-      /^\/build\/\d+\/\d+\/?$/, // build pagination
+      /^\/build\/\d+\/\d+\/?$/,             // build pagination
       /^\/investigated_test\/\d+\/\d+\/?$/, // investigated_test pagination
-      /^\/test_relation\/\d+\/\d+\/?$/, // test_relation pagination
-      /^\/user\/\d+\/\d+\/?$/, // user pagination
-      /^\/test\/history\//, // test history by uid
-      /^\/test\/find\/test\//, // find test by id
-      /^\/ai\/analyze-test\//, // AI analysis (read-only)
+      /^\/test_relation\/\d+\/\d+\/?$/,     // test_relation pagination
+      /^\/user\/\d+\/\d+\/?$/,              // user pagination
+      /^\/test\/history\//,                 // test history by uid
+      /^\/test\/find\/test\//,              // find test by id
+      /^\/ai\/analyze-test\//,              // AI analysis (read-only)
     ];
 
     app.use("/api", (req, res, next) => {
@@ -427,7 +427,7 @@ if (config !== undefined) {
   });
 
   // Init license state from DB after mongoose connects
-  const { initLicense } = require("./src/utils/license");
+  const { initLicense, startLicenseRefresh } = require("./src/utils/license");
   const applyAuditTTL = require("./src/utils/apply_audit_ttl");
   const SystemSetting = require("./src/models/system_setting");
   const mongoose = require("mongoose");
@@ -443,10 +443,12 @@ if (config !== undefined) {
   if (mongoose.connection.readyState === 1) {
     initLicense(() => console.log("License initialized"));
     initAuditTTL();
+    if (process.env.NODE_ENV !== "test") startLicenseRefresh();
   } else {
     mongoose.connection.once("open", () => {
       initLicense(() => console.log("License initialized"));
       initAuditTTL();
+      if (process.env.NODE_ENV !== "test") startLicenseRefresh();
     });
   }
 
@@ -470,13 +472,9 @@ if (config !== undefined) {
     if (
       err &&
       (err.name === "CastError" ||
-        /a single String of 12 bytes or a string of 24 hex characters/.test(
-          err.message || "",
-        ))
+        /a single String of 12 bytes or a string of 24 hex characters/.test(err.message || ""))
     ) {
-      return res
-        .status(400)
-        .json({ error: err.path ? `Invalid ${err.path}` : "Invalid id" });
+      return res.status(400).json({ error: err.path ? `Invalid ${err.path}` : "Invalid id" });
     }
     console.error("Internal Error:", err);
     if (err && err.name === "ValidationError") {

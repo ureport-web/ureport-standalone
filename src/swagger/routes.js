@@ -479,6 +479,7 @@ router.delete('/build/{id}', (req, res) => {
     #swagger.summary = 'Delete a build and its tests'
     #swagger.description = 'Requires authentication. Requires delete permission on build (admin only). Deletes the build, then all tests of that build; writes a BUILD_DELETE audit record. Returns 200 even if the build does not exist.'
     #swagger.parameters['id'] = { in: 'path', required: true, schema: { type: 'string' } }
+    #swagger.responses[409] = { description: 'The build is kept: release it first (PUT /build/{id}/keep)' }
     #swagger.responses[200] = {
       description: 'Delete result of the build\'s tests',
       content: {
@@ -527,6 +528,106 @@ router.put('/build/status/{id}', (req, res) => {
     }
     #swagger.responses[403] = {
       description: 'Forbidden - role lacks permission',
+      content: {
+        'application/json': { schema: { type: 'object', properties: { error: { type: 'string' } } } }
+      }
+    }
+  */
+});
+
+router.post('/build/import/junit', (req, res) => {
+  /*
+    #swagger.tags = ['Build']
+    #swagger.summary = 'Import JUnit XML results as one build'
+    #swagger.description = 'Requires authentication. Requires create permission on build (admin, operator), and update permission when close is true. Multipart upload: one or more JUnit XML files in the file field (Maven Surefire and Gradle write one file per test class, so several files go into the same build). The build is found or created from the lane fields exactly like POST /api/build, the tests are saved, and the build is closed unless close is false. The default uid is classname.name; uid_template changes it, and changing it later changes every uid and breaks history, quarantine and triage for that product and type. Surefire flakyFailure/flakyError and rerunFailure/rerunError become retry attempts. The same uid twice in one import is not a retry: both rows are saved and the worst result counts. Limits: 20 MB per file, 1000 files and 100 MB per request (413 above). A DOCTYPE or ENTITY declaration is rejected. The response never lists failed uids.'
+    #swagger.requestBody = {
+      required: true,
+      content: {
+        'multipart/form-data': {
+          schema: {
+            type: 'object',
+            properties: {
+              file: { type: 'array', items: { type: 'string', format: 'binary' } },
+              product: { type: 'string' },
+              type: { type: 'string' },
+              build: { type: 'string', description: 'Build number from CI' },
+              version: { type: 'string' },
+              team: { type: 'string' },
+              browser: { type: 'string' },
+              device: { type: 'string' },
+              platform: { type: 'string' },
+              platform_version: { type: 'string' },
+              stage: { type: 'string' },
+              extras: { type: 'string', description: 'JSON object string; part of the lane identity' },
+              uid_template: {
+                type: 'string',
+                default: '{classname}.{name}',
+                description: 'Placeholders: {name} {classname} {suite}'
+              },
+              close: { type: 'boolean', default: true, description: 'Calculate status and close the build after saving' }
+            },
+            required: ['file', 'product', 'type', 'build']
+          }
+        }
+      }
+    }
+    #swagger.responses[200] = {
+      description: 'Imported',
+      content: {
+        'application/json': {
+          schema: {
+            type: 'object',
+            properties: {
+              build: {
+                type: 'object',
+                properties: {
+                  _id: { type: 'string' },
+                  product: { type: 'string' },
+                  type: { type: 'string' },
+                  build: { type: 'integer' }
+                }
+              },
+              files: { type: 'integer' },
+              tests: {
+                type: 'object',
+                properties: {
+                  saved: { type: 'integer', description: 'Rows saved; a retried test is several rows' },
+                  skipped_invalid: { type: 'integer', description: 'Test cases without a name' }
+                }
+              },
+              duplicate_uids: {
+                type: 'array',
+                items: { type: 'object', properties: { uid: { type: 'string' }, count: { type: 'integer' } } }
+              },
+              status: {
+                type: 'object',
+                description: 'Only when the build was closed',
+                properties: {
+                  total: { type: 'integer' },
+                  pass: { type: 'integer' },
+                  fail: { type: 'integer' },
+                  skip: { type: 'integer' }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    #swagger.responses[400] = {
+      description: 'Missing product, type, build or file; invalid XML ("file 2 is not valid JUnit XML: ..."); bad extras or uid_template; no test cases',
+      content: {
+        'application/json': { schema: { type: 'object', properties: { error: { type: 'string' } } } }
+      }
+    }
+    #swagger.responses[403] = {
+      description: 'Forbidden - role lacks permission',
+      content: {
+        'application/json': { schema: { type: 'object', properties: { error: { type: 'string' } } } }
+      }
+    }
+    #swagger.responses[413] = {
+      description: 'File, file count or total upload over the import limit',
       content: {
         'application/json': { schema: { type: 'object', properties: { error: { type: 'string' } } } }
       }
@@ -1090,6 +1191,10 @@ router.post('/build/total', (req, res) => {
                 type: 'string',
                 format: 'date-time',
                 description: 'start_time < untilDate'
+              },
+              keptOnly: {
+                type: 'boolean',
+                description: 'true: count only builds that were kept (Keep a build)'
               }
             }
           }
@@ -1100,6 +1205,80 @@ router.post('/build/total', (req, res) => {
       description: 'Total number of matching builds (a bare JSON number)',
       content: { 'application/json': { schema: { type: 'integer' } } }
     }
+  */
+});
+
+router.put('/build/{id}/keep', (req, res) => {
+  /*
+    #swagger.tags = ['Build']
+    #swagger.summary = 'Keep or release a build'
+    #swagger.description = 'Requires authentication. Requires the operator or admin role. A kept build and its tests are never deleted by data retention or a purge, whatever their age. One audit entry per change.'
+    #swagger.parameters['id'] = { in: 'path', required: true, schema: { type: 'string' } }
+    #swagger.requestBody = {
+      required: true,
+      content: {
+        'application/json': {
+          schema: {
+            type: 'object',
+            properties: {
+              keep: { type: 'boolean', description: 'true to keep, false to release' },
+              note: { type: 'string', maxLength: 500, description: 'Why it is kept, for example the release it belongs to' }
+            },
+            required: ['keep']
+          }
+        }
+      }
+    }
+    #swagger.responses[200] = {
+      description: 'The keep record, or null after a release',
+      content: {
+        'application/json': {
+          schema: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              keep: {
+                type: 'object', nullable: true,
+                properties: { by: { type: 'string' }, by_name: { type: 'string' }, at: { type: 'string', format: 'date-time' }, note: { type: 'string' } }
+              }
+            }
+          }
+        }
+      }
+    }
+    #swagger.responses[400] = { description: 'keep must be true or false' }
+    #swagger.responses[403] = { description: "You don't have permission to perform this action" }
+    #swagger.responses[404] = { description: 'Cannot find Build' }
+  */
+});
+
+router.post('/build/keep', (req, res) => {
+  /*
+    #swagger.tags = ['Build']
+    #swagger.summary = 'Keep or release several builds at once'
+    #swagger.description = 'Requires authentication. Requires the operator or admin role. At most 1000 builds. One audit entry for the call.'
+    #swagger.requestBody = {
+      required: true,
+      content: {
+        'application/json': {
+          schema: {
+            type: 'object',
+            properties: {
+              builds: { type: 'array', items: { type: 'string' }, description: 'Build ids, 1 to 1000' },
+              keep: { type: 'boolean' },
+              note: { type: 'string', maxLength: 500 }
+            },
+            required: ['builds', 'keep']
+          }
+        }
+      }
+    }
+    #swagger.responses[200] = {
+      description: 'How many builds changed',
+      content: { 'application/json': { schema: { type: 'object', properties: { updated: { type: 'integer' }, requested: { type: 'integer' } } } } }
+    }
+    #swagger.responses[400] = { description: 'builds must be a list of 1 to 1000 build ids, or keep is not true or false' }
+    #swagger.responses[403] = { description: "You don't have permission to perform this action" }
   */
 });
 
@@ -1154,6 +1333,10 @@ router.post('/build/purge/calculate', (req, res) => {
               test_count: {
                 type: 'integer',
                 description: 'Number of tests belonging to those builds'
+              },
+              kept: {
+                type: 'integer',
+                description: 'Kept builds that match but are left out: a kept build is never purged'
               }
             }
           }
@@ -1178,8 +1361,8 @@ router.post('/build/purge/calculate', (req, res) => {
 router.post('/build/purge', (req, res) => {
   /*
     #swagger.tags = ['Build']
-    #swagger.summary = 'Purge builds and their tests'
-    #swagger.description = 'Requires authentication. Requires delete permission on build (admin only). Deletes the listed builds and their tests; quarantine records of a product/type lane are removed when no builds remain for it.'
+    #swagger.summary = 'Start a purge job for builds and their tests'
+    #swagger.description = 'Requires authentication. Requires delete permission on build (admin only). Queues a background job and answers at once with 202; the job deletes the tests of each build first, in small batches whose size adapts to the speed of the database, and the build record last. Read the progress with GET /build/purge/jobs/{id}. When a lane is sent, only one purge of that lane runs at a time (409). Quarantine records of a product/type lane are removed when no builds remain for it. Replaces the old synchronous delete: the response is no longer the delete result.'
     #swagger.requestBody = {
       required: true,
       content: {
@@ -1190,7 +1373,15 @@ router.post('/build/purge', (req, res) => {
               builds: {
                 type: 'array',
                 items: { type: 'string' },
-                description: 'Build IDs to delete (typically from purge/calculate)'
+                description: 'Build IDs to delete (typically from purge/calculate), all in one request'
+              },
+              lane: {
+                type: 'object',
+                description: 'The exact-lane payload sent to purge/calculate. Optional: with it, a second purge of the same lane is refused while one runs.'
+              },
+              total_tests: {
+                type: 'integer',
+                description: 'test_count from purge/calculate, used only to draw the progress bar'
               }
             },
             required: ['builds']
@@ -1198,23 +1389,293 @@ router.post('/build/purge', (req, res) => {
         }
       }
     }
-    #swagger.responses[200] = {
-      description: 'Delete result of the tests',
+    #swagger.responses[202] = {
+      description: 'The job was queued',
       content: {
         'application/json': {
-          schema: {
+          schema: { type: 'object', properties: { job: {
             type: 'object',
             properties: {
-              n: { type: 'integer' },
-              ok: { type: 'integer' },
-              deletedCount: { type: 'integer' }
+              id: { type: 'string' },
+              source: { type: 'string', enum: ['manual', 'retention', 'emergency'] },
+              kind: { type: 'string', enum: ['purge', 'strip_steps'], description: 'purge deletes tests and builds; strip_steps only takes the steps out of the tests (deleted_tests then counts the tests that lost their steps, builds_deleted the builds done)' },
+              until: { type: 'string', format: 'date-time', nullable: true, description: 'strip_steps: only builds before this date' },
+              status: { type: 'string', enum: ['running', 'done', 'cancelled', 'failed'] },
+              product: { type: 'string', nullable: true },
+              type: { type: 'string', nullable: true },
+              lane_key: { type: 'string', nullable: true },
+              total_builds: { type: 'integer' },
+              builds_deleted: { type: 'integer' },
+              total_tests: { type: 'integer', nullable: true, description: 'An estimate from purge/calculate, only for the progress bar' },
+              deleted_tests: { type: 'integer' },
+              batches: { type: 'integer' },
+              avg_batch_ms: { type: 'integer', nullable: true, description: 'Average time of one delete batch: the speed of the database' },
+              max_batch_ms: { type: 'integer' },
+              tests_per_second: { type: 'integer', nullable: true },
+              slow: { type: 'boolean', description: 'A batch took over 10 seconds' },
+              cancel_requested: { type: 'boolean' },
+              started_by_name: { type: 'string', nullable: true },
+              started_at: { type: 'string', format: 'date-time' },
+              finished_at: { type: 'string', format: 'date-time', nullable: true },
+              error: { type: 'string', nullable: true },
+              dry_run: { type: 'boolean', description: 'Data retention: a run that only counts and deletes nothing' },
+              window_start: { type: 'string', format: 'date-time', nullable: true },
+              window_end: { type: 'string', format: 'date-time', nullable: true },
+              result: {
+                type: 'object', nullable: true,
+                description: 'Data retention runs: { stop_reason (under_trigger | nothing_eligible | cap | window_ended | paused | cancelled | self_check_failed | no_quota | dry_run | error), usage_before_pct, usage_after_pct, data_size_before, data_size_after, bytes_deleted, builds_emptied, steps: [{ level, age_days, emergency, builds, tests }], self_check, kept_skipped, lane_protected_skipped, plan }'
+              }
             }
-          }
+          } } }
+        }
+      }
+    }
+    #swagger.responses[400] = {
+      description: 'builds must be a non-empty list of build ids',
+      content: {
+        'application/json': { schema: { type: 'object', properties: { error: { type: 'string' } } } }
+      }
+    }
+    #swagger.responses[403] = {
+      description: 'Forbidden - role lacks permission',
+      content: {
+        'application/json': { schema: { type: 'object', properties: { error: { type: 'string' } } } }
+      }
+    }
+    #swagger.responses[409] = {
+      description: 'A purge of this lane is already running (the running job is returned), or some of the builds are kept (kept: the ids; release them first)',
+      content: {
+        'application/json': { schema: { type: 'object', properties: { error: { type: 'string' }, kept: { type: 'array', items: { type: 'string' } }, job: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              source: { type: 'string', enum: ['manual', 'retention', 'emergency'] },
+              kind: { type: 'string', enum: ['purge', 'strip_steps'], description: 'purge deletes tests and builds; strip_steps only takes the steps out of the tests (deleted_tests then counts the tests that lost their steps, builds_deleted the builds done)' },
+              until: { type: 'string', format: 'date-time', nullable: true, description: 'strip_steps: only builds before this date' },
+              status: { type: 'string', enum: ['running', 'done', 'cancelled', 'failed'] },
+              product: { type: 'string', nullable: true },
+              type: { type: 'string', nullable: true },
+              lane_key: { type: 'string', nullable: true },
+              total_builds: { type: 'integer' },
+              builds_deleted: { type: 'integer' },
+              total_tests: { type: 'integer', nullable: true, description: 'An estimate from purge/calculate, only for the progress bar' },
+              deleted_tests: { type: 'integer' },
+              batches: { type: 'integer' },
+              avg_batch_ms: { type: 'integer', nullable: true, description: 'Average time of one delete batch: the speed of the database' },
+              max_batch_ms: { type: 'integer' },
+              tests_per_second: { type: 'integer', nullable: true },
+              slow: { type: 'boolean', description: 'A batch took over 10 seconds' },
+              cancel_requested: { type: 'boolean' },
+              started_by_name: { type: 'string', nullable: true },
+              started_at: { type: 'string', format: 'date-time' },
+              finished_at: { type: 'string', format: 'date-time', nullable: true },
+              error: { type: 'string', nullable: true },
+              dry_run: { type: 'boolean', description: 'Data retention: a run that only counts and deletes nothing' },
+              window_start: { type: 'string', format: 'date-time', nullable: true },
+              window_end: { type: 'string', format: 'date-time', nullable: true },
+              result: {
+                type: 'object', nullable: true,
+                description: 'Data retention runs: { stop_reason (under_trigger | nothing_eligible | cap | window_ended | paused | cancelled | self_check_failed | no_quota | dry_run | error), usage_before_pct, usage_after_pct, data_size_before, data_size_after, bytes_deleted, builds_emptied, steps: [{ level, age_days, emergency, builds, tests }], self_check, kept_skipped, lane_protected_skipped, plan }'
+              }
+            }
+          } } } }
+      }
+    }
+  */
+});
+
+router.post('/build/purge/strip-steps', (req, res) => {
+  /*
+    #swagger.tags = ['Build']
+    #swagger.summary = 'Start a job that removes the steps of the tests of old builds'
+    #swagger.description = 'Admin only. Takes setup, body and teardown out of the tests of every build with a start_time before untilDate, in the background and in small batches (the same job, pauses, progress and Cancel as a purge). The test rows, their results and error messages stay, and so do the builds; each finished build gets steps_removed_at. Kept builds, builds whose tests were deleted and builds already done are left out. Answers 202 with the job; read it with GET /build/purge/jobs/{id}. Only one such job runs at a time (409). Answers 200 with job null when no build qualifies. Replaces POST /admin/db/purge/strip-steps, which ran inside the request.'
+    #swagger.requestBody = {
+      required: true,
+      content: { 'application/json': { schema: { type: 'object', required: ['untilDate'], properties: { untilDate: { type: 'string', format: 'date-time', description: 'Exclusive upper bound on the build start_time' } } } } }
+    }
+    #swagger.responses[202] = { description: 'The job was queued', content: { 'application/json': { schema: { type: 'object', properties: { job: { type: 'object', description: 'A purge job view with kind strip_steps' }, more: { type: 'boolean', description: 'true when more than 200,000 builds qualified: run it again when this job is done' } } } } } }
+    #swagger.responses[200] = { description: 'No build qualifies', content: { 'application/json': { schema: { type: 'object', properties: { job: { type: 'object', nullable: true }, builds: { type: 'integer' } } } } } }
+    #swagger.responses[400] = { description: 'untilDate is required or not a valid date' }
+    #swagger.responses[403] = { description: "You don't have permission to perform this action" }
+    #swagger.responses[409] = { description: 'Steps are already being removed', content: { 'application/json': { schema: { type: 'object', properties: { error: { type: 'string' }, job: { type: 'object' } } } } } }
+  */
+});
+
+router.get('/build/purge/jobs', (req, res) => {
+  /*
+    #swagger.tags = ['Build']
+    #swagger.summary = 'List purge jobs'
+    #swagger.description = 'Requires authentication. Running jobs and recent finished ones (kept 7 days), newest first. The list never contains the build ids.'
+    #swagger.parameters['status'] = { in: 'query', schema: { type: 'string', enum: ['running', 'done', 'cancelled', 'failed'] } }
+    #swagger.parameters['source'] = { in: 'query', schema: { type: 'string', enum: ['manual', 'retention', 'emergency'] }, description: 'manual purges, scheduled data-retention runs, or emergency retention runs' }
+    #swagger.parameters['product'] = { in: 'query', schema: { type: 'string' } }
+    #swagger.parameters['type'] = { in: 'query', schema: { type: 'string' } }
+    #swagger.parameters['limit'] = { in: 'query', schema: { type: 'integer', default: 20, maximum: 100 } }
+    #swagger.responses[200] = {
+      description: 'Purge jobs',
+      content: {
+        'application/json': {
+          schema: { type: 'object', properties: { jobs: { type: 'array', items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              source: { type: 'string', enum: ['manual', 'retention', 'emergency'] },
+              kind: { type: 'string', enum: ['purge', 'strip_steps'], description: 'purge deletes tests and builds; strip_steps only takes the steps out of the tests (deleted_tests then counts the tests that lost their steps, builds_deleted the builds done)' },
+              until: { type: 'string', format: 'date-time', nullable: true, description: 'strip_steps: only builds before this date' },
+              status: { type: 'string', enum: ['running', 'done', 'cancelled', 'failed'] },
+              product: { type: 'string', nullable: true },
+              type: { type: 'string', nullable: true },
+              lane_key: { type: 'string', nullable: true },
+              total_builds: { type: 'integer' },
+              builds_deleted: { type: 'integer' },
+              total_tests: { type: 'integer', nullable: true, description: 'An estimate from purge/calculate, only for the progress bar' },
+              deleted_tests: { type: 'integer' },
+              batches: { type: 'integer' },
+              avg_batch_ms: { type: 'integer', nullable: true, description: 'Average time of one delete batch: the speed of the database' },
+              max_batch_ms: { type: 'integer' },
+              tests_per_second: { type: 'integer', nullable: true },
+              slow: { type: 'boolean', description: 'A batch took over 10 seconds' },
+              cancel_requested: { type: 'boolean' },
+              started_by_name: { type: 'string', nullable: true },
+              started_at: { type: 'string', format: 'date-time' },
+              finished_at: { type: 'string', format: 'date-time', nullable: true },
+              error: { type: 'string', nullable: true },
+              dry_run: { type: 'boolean', description: 'Data retention: a run that only counts and deletes nothing' },
+              window_start: { type: 'string', format: 'date-time', nullable: true },
+              window_end: { type: 'string', format: 'date-time', nullable: true },
+              result: {
+                type: 'object', nullable: true,
+                description: 'Data retention runs: { stop_reason (under_trigger | nothing_eligible | cap | window_ended | paused | cancelled | self_check_failed | no_quota | dry_run | error), usage_before_pct, usage_after_pct, data_size_before, data_size_after, bytes_deleted, builds_emptied, steps: [{ level, age_days, emergency, builds, tests }], self_check, kept_skipped, lane_protected_skipped, plan }'
+              }
+            }
+          } } } }
         }
       }
     }
     #swagger.responses[403] = {
       description: 'Forbidden - role lacks permission',
+      content: {
+        'application/json': { schema: { type: 'object', properties: { error: { type: 'string' } } } }
+      }
+    }
+  */
+});
+
+router.get('/build/purge/jobs/{id}', (req, res) => {
+  /*
+    #swagger.tags = ['Build']
+    #swagger.summary = 'Get one purge job'
+    #swagger.description = 'Requires authentication. Progress of one job: builds and tests deleted so far and the measured speed of the database.'
+    #swagger.parameters['id'] = { in: 'path', required: true, schema: { type: 'string' } }
+    #swagger.responses[200] = {
+      description: 'The purge job',
+      content: { 'application/json': { schema: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              source: { type: 'string', enum: ['manual', 'retention', 'emergency'] },
+              kind: { type: 'string', enum: ['purge', 'strip_steps'], description: 'purge deletes tests and builds; strip_steps only takes the steps out of the tests (deleted_tests then counts the tests that lost their steps, builds_deleted the builds done)' },
+              until: { type: 'string', format: 'date-time', nullable: true, description: 'strip_steps: only builds before this date' },
+              status: { type: 'string', enum: ['running', 'done', 'cancelled', 'failed'] },
+              product: { type: 'string', nullable: true },
+              type: { type: 'string', nullable: true },
+              lane_key: { type: 'string', nullable: true },
+              total_builds: { type: 'integer' },
+              builds_deleted: { type: 'integer' },
+              total_tests: { type: 'integer', nullable: true, description: 'An estimate from purge/calculate, only for the progress bar' },
+              deleted_tests: { type: 'integer' },
+              batches: { type: 'integer' },
+              avg_batch_ms: { type: 'integer', nullable: true, description: 'Average time of one delete batch: the speed of the database' },
+              max_batch_ms: { type: 'integer' },
+              tests_per_second: { type: 'integer', nullable: true },
+              slow: { type: 'boolean', description: 'A batch took over 10 seconds' },
+              cancel_requested: { type: 'boolean' },
+              started_by_name: { type: 'string', nullable: true },
+              started_at: { type: 'string', format: 'date-time' },
+              finished_at: { type: 'string', format: 'date-time', nullable: true },
+              error: { type: 'string', nullable: true },
+              dry_run: { type: 'boolean', description: 'Data retention: a run that only counts and deletes nothing' },
+              window_start: { type: 'string', format: 'date-time', nullable: true },
+              window_end: { type: 'string', format: 'date-time', nullable: true },
+              result: {
+                type: 'object', nullable: true,
+                description: 'Data retention runs: { stop_reason (under_trigger | nothing_eligible | cap | window_ended | paused | cancelled | self_check_failed | no_quota | dry_run | error), usage_before_pct, usage_after_pct, data_size_before, data_size_after, bytes_deleted, builds_emptied, steps: [{ level, age_days, emergency, builds, tests }], self_check, kept_skipped, lane_protected_skipped, plan }'
+              }
+            }
+          } } }
+    }
+    #swagger.responses[403] = {
+      description: 'Forbidden - role lacks permission',
+      content: {
+        'application/json': { schema: { type: 'object', properties: { error: { type: 'string' } } } }
+      }
+    }
+    #swagger.responses[404] = {
+      description: 'Purge job not found',
+      content: {
+        'application/json': { schema: { type: 'object', properties: { error: { type: 'string' } } } }
+      }
+    }
+  */
+});
+
+router.post('/build/purge/jobs/{id}/cancel', (req, res) => {
+  /*
+    #swagger.tags = ['Build']
+    #swagger.summary = 'Cancel a running purge job'
+    #swagger.description = 'Requires authentication. Requires delete permission on build (admin only). The job stops before its next batch; what is already deleted stays deleted.'
+    #swagger.parameters['id'] = { in: 'path', required: true, schema: { type: 'string' } }
+    #swagger.responses[200] = {
+      description: 'The job, with cancel_requested set',
+      content: { 'application/json': { schema: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              source: { type: 'string', enum: ['manual', 'retention', 'emergency'] },
+              kind: { type: 'string', enum: ['purge', 'strip_steps'], description: 'purge deletes tests and builds; strip_steps only takes the steps out of the tests (deleted_tests then counts the tests that lost their steps, builds_deleted the builds done)' },
+              until: { type: 'string', format: 'date-time', nullable: true, description: 'strip_steps: only builds before this date' },
+              status: { type: 'string', enum: ['running', 'done', 'cancelled', 'failed'] },
+              product: { type: 'string', nullable: true },
+              type: { type: 'string', nullable: true },
+              lane_key: { type: 'string', nullable: true },
+              total_builds: { type: 'integer' },
+              builds_deleted: { type: 'integer' },
+              total_tests: { type: 'integer', nullable: true, description: 'An estimate from purge/calculate, only for the progress bar' },
+              deleted_tests: { type: 'integer' },
+              batches: { type: 'integer' },
+              avg_batch_ms: { type: 'integer', nullable: true, description: 'Average time of one delete batch: the speed of the database' },
+              max_batch_ms: { type: 'integer' },
+              tests_per_second: { type: 'integer', nullable: true },
+              slow: { type: 'boolean', description: 'A batch took over 10 seconds' },
+              cancel_requested: { type: 'boolean' },
+              started_by_name: { type: 'string', nullable: true },
+              started_at: { type: 'string', format: 'date-time' },
+              finished_at: { type: 'string', format: 'date-time', nullable: true },
+              error: { type: 'string', nullable: true },
+              dry_run: { type: 'boolean', description: 'Data retention: a run that only counts and deletes nothing' },
+              window_start: { type: 'string', format: 'date-time', nullable: true },
+              window_end: { type: 'string', format: 'date-time', nullable: true },
+              result: {
+                type: 'object', nullable: true,
+                description: 'Data retention runs: { stop_reason (under_trigger | nothing_eligible | cap | window_ended | paused | cancelled | self_check_failed | no_quota | dry_run | error), usage_before_pct, usage_after_pct, data_size_before, data_size_after, bytes_deleted, builds_emptied, steps: [{ level, age_days, emergency, builds, tests }], self_check, kept_skipped, lane_protected_skipped, plan }'
+              }
+            }
+          } } }
+    }
+    #swagger.responses[403] = {
+      description: 'Forbidden - role lacks permission',
+      content: {
+        'application/json': { schema: { type: 'object', properties: { error: { type: 'string' } } } }
+      }
+    }
+    #swagger.responses[404] = {
+      description: 'Purge job not found',
+      content: {
+        'application/json': { schema: { type: 'object', properties: { error: { type: 'string' } } } }
+      }
+    }
+    #swagger.responses[409] = {
+      description: 'The purge job is not running',
       content: {
         'application/json': { schema: { type: 'object', properties: { error: { type: 'string' } } } }
       }
@@ -1379,6 +1840,10 @@ router.post('/build/{page}/{perPage}', (req, res) => {
                 type: 'string',
                 format: 'date-time',
                 description: 'start_time < untilDate'
+              },
+              keptOnly: {
+                type: 'boolean',
+                description: 'true: only builds that were kept (Keep a build), over all pages'
               },
               sort: {
                 type: 'object',
@@ -3142,6 +3607,7 @@ router.get('/insights/quarantine', (req, res) => {
           schema: {
             type: 'object',
             properties: {
+              truncated: { type: 'boolean', description: 'True when a read stopped at the 50000-row limit, so the numbers cover only part of the data. False otherwise.' },
               period: { type: 'object', properties: { since: { type: 'string', format: 'date-time' }, until: { type: 'string', format: 'date-time' } } },
               byGroup: { type: 'object', description: 'Only with group_by. The 15 biggest teams or components. current is activeNow (quarantine), onRecord (triage) or openNow (assignment); inPeriod is entered, triaged or assigned. A test without a value is under (none); a test with several values counts under each.', properties: { by: { type: 'string', enum: ['team', 'component'] }, rows: { type: 'array', items: { type: 'object', properties: { group: { type: 'string' }, current: { type: 'integer' }, inPeriod: { type: 'integer' } } } } } },
               activeNow: { type: 'integer', description: 'Tests in quarantine now, whatever the period.' },
@@ -3217,6 +3683,7 @@ router.get('/insights/triage', (req, res) => {
           schema: {
             type: 'object',
             properties: {
+              truncated: { type: 'boolean', description: 'True when a read stopped at the 50000-row limit, so the numbers cover only part of the data. False otherwise.' },
               period: { type: 'object', properties: { since: { type: 'string', format: 'date-time' }, until: { type: 'string', format: 'date-time' } } },
               byGroup: { type: 'object', description: 'Only with group_by. The 15 biggest teams or components. current is activeNow (quarantine), onRecord (triage) or openNow (assignment); inPeriod is entered, triaged or assigned. A test without a value is under (none); a test with several values counts under each.', properties: { by: { type: 'string', enum: ['team', 'component'] }, rows: { type: 'array', items: { type: 'object', properties: { group: { type: 'string' }, current: { type: 'integer' }, inPeriod: { type: 'integer' } } } } } },
               onRecord: { type: 'integer', description: 'Triages on record now, whenever they were created.' },
@@ -3278,6 +3745,7 @@ router.get('/insights/assignment', (req, res) => {
           schema: {
             type: 'object',
             properties: {
+              truncated: { type: 'boolean', description: 'True when a read stopped at the 50000-row limit, so the numbers cover only part of the data. False otherwise.' },
               period: { type: 'object', properties: { since: { type: 'string', format: 'date-time' }, until: { type: 'string', format: 'date-time' } } },
               byGroup: { type: 'object', description: 'Only with group_by. The 15 biggest teams or components. current is activeNow (quarantine), onRecord (triage) or openNow (assignment); inPeriod is entered, triaged or assigned. A test without a value is under (none); a test with several values counts under each.', properties: { by: { type: 'string', enum: ['team', 'component'] }, rows: { type: 'array', items: { type: 'object', properties: { group: { type: 'string' }, current: { type: 'integer' }, inPeriod: { type: 'integer' } } } } } },
               openNow: { type: 'integer', description: 'Open assignments now, whenever they were made.' },
@@ -3376,7 +3844,7 @@ router.get('/insights/flaky', (req, res) => {
   /*
     #swagger.tags = ['Insights']
     #swagger.summary = 'Flaky test candidates'
-    #swagger.description = 'Requires authentication. Tests that switch between pass and fail in the period. A flip is a change PASS to FAIL or back between two consecutive runs of the same test (uid in a product and type), ordered by build start time, over the builds read (a sample unless exact); only PASS, FAIL and RERUN_PASS runs that are not reruns count. A candidate has 5 or more runs, 2 or more flips, a failure, and a fail rate under 0.9. Tests in quarantine now are flagged, not dropped. A community licence may ask for 31 days at most; a longer period answers 403.'
+    #swagger.description = 'Requires authentication. Tests that switch between pass and fail in the period. A flip is a change PASS to FAIL or back between two consecutive runs of the same test (uid in a product and type), ordered by build start time, over the builds read (a sample unless exact); only PASS, FAIL and RERUN_PASS runs that are not reruns count. A candidate has 5 or more runs, 2 or more flips, a failure, and a fail rate under 0.9. Tests in quarantine now are flagged, not dropped. Retries are counted separately: retryRecovered is the number of builds where the test failed its first attempt and passed on a retry (a rerun result, is_rerun true; a manual override to pass is not a retry), and recoveredByRetry lists tests with 2 or more such builds that are not candidates. A community licence may ask for 31 days at most; a longer period answers 403.'
     #swagger.parameters['since'] = { in: 'query', description: 'Start of the period. Defaults to 7 days before until; ignored when not a valid date.', schema: { type: 'string', format: 'date-time' } }
     #swagger.parameters['until'] = { in: 'query', description: 'End of the period. Defaults to now; ignored when not a valid date.', schema: { type: 'string', format: 'date-time' } }
     #swagger.parameters['product'] = { in: 'query', description: 'Narrows everything except byLane.', schema: { type: 'string' } }
@@ -3402,6 +3870,13 @@ router.get('/insights/flaky', (req, res) => {
                   runs: { type: 'integer' }, failures: { type: 'integer' }, flips: { type: 'integer' },
                   flipRate: { type: 'number', description: 'flips / (runs - 1)' }, failRate: { type: 'number' },
                   lastFailedAt: { type: 'string', format: 'date-time', nullable: true },
+                  quarantined: { type: 'boolean', description: 'In quarantine now.' },
+                  retryRecovered: { type: 'integer', description: 'Builds where the test failed its first attempt and passed on a retry.' }
+                } } },
+              recoveredCount: { type: 'integer', description: 'All tests recovered by retry in 2 or more builds that are not candidates (the list is capped at 50).' },
+              recoveredByRetry: { type: 'array', description: 'Most recovered builds first, at most 50.', items: { type: 'object', properties: {
+                  uid: { type: 'string' }, name: { type: 'string' }, product: { type: 'string' }, type: { type: 'string' },
+                  retryRecovered: { type: 'integer', description: 'Builds where the test failed its first attempt and passed on a retry.' },
                   quarantined: { type: 'boolean', description: 'In quarantine now.' }
                 } } }
             }
@@ -3434,6 +3909,7 @@ router.get('/insights/ai-accuracy', (req, res) => {
           schema: {
             type: 'object',
             properties: {
+              truncated: { type: 'boolean', description: 'True when a read stopped at the 50000-row limit, so the numbers cover only part of the data. False otherwise.' },
               period: { type: 'object', properties: { since: { type: 'string', format: 'date-time' }, until: { type: 'string', format: 'date-time' } } },
               analyses: { type: 'integer' },
               withHumanCause: { type: 'integer', description: 'Analyses where a person gave a cause.' },
@@ -3469,6 +3945,7 @@ router.get('/insights/overlap', (req, res) => {
           schema: {
             type: 'object',
             properties: {
+              truncated: { type: 'boolean', description: 'True when a read stopped at the 50000-row limit, so the numbers cover only part of the data. False otherwise.' },
               asOf: { type: 'string', format: 'date-time' },
               tests: { type: 'integer', description: 'Distinct tests in at least one of the three areas.' },
               inQuarantine: { type: 'integer' },
@@ -4919,6 +5396,20 @@ router.get('/admin/db/stats', (req, res) => {
                 type: 'object',
                 description: 'Raw collStats output',
                 properties: { builds: { type: 'object', nullable: true }, tests: { type: 'object', nullable: true } }
+              },
+              usage: {
+                type: 'object',
+                description: 'How full the database is, by DATA size (collStats size plus index size of builds and tests), not file size, against the data-retention quota',
+                properties: {
+                  dataSize: { type: 'integer' },
+                  storageSize: { type: 'integer' },
+                  indexSize: { type: 'integer' },
+                  ratio: { type: 'number', nullable: true, description: 'file size over data size; the value stored when the quota was first set wins' },
+                  limitMb: { type: 'number', nullable: true, description: 'the quota (data size, MB); null when none is set' },
+                  usagePct: { type: 'number', nullable: true },
+                  suggestedQuotaMb: { type: 'integer', nullable: true, description: 'disk_limit_mb / ratio, less 5%; null without a disk size' },
+                  warningLevel: { type: 'string', enum: ['ok', 'warn', 'critical'], description: 'warn above 80%, critical above 95%' }
+                }
               }
             }
           }
@@ -4974,7 +5465,7 @@ router.post('/admin/db/estimate/strip-steps', (req, res) => {
   /*
     #swagger.tags = ['DbStats']
     #swagger.summary = 'Estimate space freed by stripping steps from tests before a date'
-    #swagger.description = 'Requires read permission on the setting component. Sampled estimate (up to 300 tests) of the step data (setup/body/teardown) size.'
+    #swagger.description = 'Requires read permission on the setting component. Estimate of the bytes of step data (setup, body, teardown) that POST /build/purge/strip-steps would remove, from a random sample of 1,500 tests of the whole collection (only some tests carry steps). Kept builds are left out. It can be off by up to about half, because a few tests carry most of the steps (measured on a 40 GB copy: from minus 36% to plus 48% over repeated runs).'
     #swagger.requestBody = {
       required: true,
       content: {
@@ -4999,6 +5490,7 @@ router.post('/admin/db/estimate/strip-steps', (req, res) => {
               testCount: { type: 'integer' },
               estimatedBytes: { type: 'integer' },
               sizeFormatted: { type: 'string' },
+              kept_tests_skipped: { type: 'integer', description: 'Tests of kept builds before the date, which are never touched' },
               note: { type: 'string' }
             }
           }
@@ -5006,34 +5498,6 @@ router.post('/admin/db/estimate/strip-steps', (req, res) => {
       }
     }
     #swagger.responses[400] = { description: 'Missing or invalid parameter' }
-    #swagger.responses[403] = { description: "You don't have permission to perform this action" }
-  */
-});
-
-router.post('/admin/db/purge/strip-steps', (req, res) => {
-  /*
-    #swagger.tags = ['DbStats']
-    #swagger.summary = 'Remove steps from all tests before a date'
-    #swagger.description = 'Admin only. Unsets setup, body and teardown on every test whose start_time is before untilDate. Destructive.'
-    #swagger.requestBody = {
-      required: true,
-      content: {
-        'application/json': {
-          schema: {
-            type: 'object',
-            required: ['untilDate'],
-            properties: {
-              untilDate: { type: 'string', format: 'date-time', description: 'Exclusive upper bound on test start_time' }
-            }
-          }
-        }
-      }
-    }
-    #swagger.responses[200] = {
-      description: 'Purge result',
-      content: { 'application/json': { schema: { type: 'object', properties: { modifiedCount: { type: 'integer' } } } } }
-    }
-    #swagger.responses[400] = { description: 'untilDate is required or not a valid date' }
     #swagger.responses[403] = { description: "You don't have permission to perform this action" }
   */
 });

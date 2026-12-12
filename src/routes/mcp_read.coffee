@@ -510,11 +510,7 @@ register = (server, h) ->
                   history_summary: summary
                   history: history
                 Object.assign(out, heals[0])
-                if args.include_steps
-                  out.steps =
-                    setup:    cut(JSON.stringify(t.setup), 8000)
-                    body:     cut(JSON.stringify(t.body), 12000)
-                    teardown: cut(JSON.stringify(t.teardown), 8000)
+                Object.assign(out, stepsBlock(t)) if args.include_steps
                 reply(out)
               )
             )
@@ -728,7 +724,7 @@ register = (server, h) ->
 
   # one build (launch) --------------------------------------------------------
   server.tool('get_build_detail',
-    'Detail of one build (one lane of a cycle), the equivalent of opening a launch in the UI: lane info, duration, live pass/fail/skip counts (reruns win), and the failing tests grouped by error message with sample tests. Get build_id from list_builds or search_builds. Use get_tests for the full test list.',
+    'Detail of one build (one lane of a cycle), the equivalent of opening a launch in the UI: lane info, duration, live pass/fail/skip counts (reruns win), and the failing tests grouped by error message with sample tests. Get build_id from list_builds or search_builds. Use get_tests for the full test list. `kept` says who kept the build and why (null when not kept): a kept build is never deleted by data retention or a purge. `tests_removed_at` is set when data retention has deleted the tests of this build (the build and its totals stay, so get_tests returns nothing and the failure groups are empty). `steps_removed_at` is set when retention took only the steps out of the tests of this build: the test rows, errors and history stay, but get_test_detail with include_steps has no steps for them.',
     {
       build_id:         z.string()
       max_groups:       z.number().int().min(1).max(50).optional().default(15)
@@ -737,7 +733,7 @@ register = (server, h) ->
     (args) ->
       Promise.all([
         h.getFrontendUrl()
-        Build.findById(args.build_id).select('_id build version product type start_time end_time browser device platform platform_version team stage extras').lean().exec()
+        Build.findById(args.build_id).select('_id build version product type start_time end_time browser device platform platform_version team stage extras keep tests_removed_at steps_removed_at').lean().exec()
       ]).then(([frontendUrl, b]) ->
         unless b then throw new Error("Build '#{args.build_id}' not found")
         Promise.all([
@@ -770,6 +766,9 @@ register = (server, h) ->
             stage: b.stage or ''
             start_time: b.start_time
             end_time: b.end_time or null
+            kept: keptInfo(b)
+            tests_removed_at: b.tests_removed_at or null
+            steps_removed_at: b.steps_removed_at or null
             duration_seconds: if b.start_time and b.end_time then Math.round((new Date(b.end_time) - new Date(b.start_time)) / 1000) else null
             total: c.total
             pass: c.pass
@@ -789,4 +788,21 @@ register = (server, h) ->
       )
   )
 
-module.exports = { register, timeSchema, timeRange, applyTime, describeRange, enrichUids, mergeRelation, loadGroupFilters }
+# Who kept a build and why, or null: a kept build and its tests are never deleted by data retention or a purge.
+# The steps of one test run for get_test_detail include_steps. Old tests may have none: data retention removes the steps
+# first (Level 0), keeping the row, the error and the history, so the answer says so instead of returning empty text.
+stepsBlock = (t) ->
+  if t and (t.setup or t.body or t.teardown)
+    steps:
+      setup:    cut(JSON.stringify(t.setup), 8000)
+      body:     cut(JSON.stringify(t.body), 12000)
+      teardown: cut(JSON.stringify(t.teardown), 8000)
+  else
+    steps: null
+    steps_note: 'No steps stored for this run: the test reported none, or data retention removed the steps of this old build (steps_removed_at on get_build_detail). The result, error and history are still here.'
+
+keptInfo = (b) ->
+  return null unless b?.keep?.at
+  { by: b.keep.by_name or null, at: b.keep.at, note: b.keep.note or '' }
+
+module.exports = { register, timeSchema, timeRange, applyTime, describeRange, enrichUids, mergeRelation, loadGroupFilters, keptInfo, stepsBlock }
