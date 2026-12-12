@@ -74,6 +74,17 @@ buildSchema = new Schema(
 	},
 	# Derived from `extras` (see utils/extras_key). Part of the build identity: different extras = different lane.
 	extras_key: { type: String, default: '' },
+	# Kept builds (and their tests) are never deleted by data retention or a purge. Set with PUT /api/build/:id/keep.
+	keep: {
+		by: Schema.Types.ObjectId,
+		by_name: String,
+		at: Date,
+		note: String
+	},
+	# Set by data retention when it has deleted the tests of this build (the build record stays with its totals).
+	tests_removed_at: Date,
+	# data retention level 0 took the steps (setup, body, teardown) out of the tests of this build; the test rows stay
+	steps_removed_at: Date,
 	# if client exists, we map the settings and environments to the clients
 	outages: [],
 	comments: [Schema({

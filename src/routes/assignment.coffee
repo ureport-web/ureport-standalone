@@ -7,12 +7,14 @@ ObjectId = require('mongoose').Types.ObjectId;
 async = require("async")
 
 registerAudit = require('../utils/register_audit')
+{ resolveAssignee } = require('../utils/assignee_resolver')
 AccessControl = require('../utils/ac_grants')
 { requireRole } = require('../utils/route_guards')
 send_assignment_email      = require('../utils/send_assignment_email')
 send_followup_email        = require('../utils/send_followup_email')
 send_bulk_assignment_email = require('../utils/send_bulk_assignment_email')
 component = 'assignment'
+
 
 router.get '/:id',  (req, res, next) ->
   Assignment.findOne({_id: req.params.id}).
@@ -72,47 +74,54 @@ router.post '/bulk', (req, res, next) ->
   created = 0
   updated = 0
 
-  async.eachSeries items, (item, next) ->
-    item.assigned_by_user = req.user._id
-    item.assigned_by_username = req.user.username
-    if !item.uid or !item.product or !item.type
-      return next()
-    Assignment.find({ product: item.product, type: item.type, uid: item.uid, state: 'OPEN' })
-    .exec (err, existing) ->
-      if err then return next(err)
-      if existing and existing.length > 0
-        # Update existing — append assignee
-        async.detect existing, (a, cb) ->
-          Assignment.hasSameFailure(item, a, cb)
-        , (err, match) ->
-          target = match or existing[0]
-          Assignment.appendAssignment(target, item)
-          target.save (err) ->
+  processItems = ->
+    async.eachSeries items, (item, next) ->
+      item.assigned_by_user = req.user._id
+      item.assigned_by_username = req.user.username
+      if !item.uid or !item.product or !item.type
+        return next()
+      Assignment.find({ product: item.product, type: item.type, uid: item.uid, state: 'OPEN' })
+      .exec (err, existing) ->
+        if err then return next(err)
+        if existing and existing.length > 0
+          # Update existing — append assignee
+          async.detect existing, (a, cb) ->
+            Assignment.hasSameFailure(item, a, cb)
+          , (err, match) ->
+            target = match or existing[0]
+            Assignment.appendAssignment(target, item)
+            target.save (err) ->
+              if err then return next(err)
+              updated++
+              next()
+        else
+          new Assignment(item).save (err) ->
             if err then return next(err)
-            updated++
+            created++
             next()
-      else
-        new Assignment(item).save (err) ->
-          if err then return next(err)
-          created++
-          next()
-  , (err) ->
-    if err then return next(err)
+    , (err) ->
+      if err then return next(err)
 
-    # Group by assignee for one email per user
-    grouped = {}
-    items.forEach (a) ->
-      key = String(a.user or a.username)
-      if !grouped[key]
-        grouped[key] = { userId: a.user, username: a.username, items: [] }
-      grouped[key].items.push a
+      # Group by assignee for one email per user
+      grouped = {}
+      items.forEach (a) ->
+        key = String(a.user or a.username)
+        if !grouped[key]
+          grouped[key] = { userId: a.user, username: a.username, items: [] }
+        grouped[key].items.push a
 
-    groupedList = Object.values(grouped).filter (g) ->
-      g.username != req.user.username
+      groupedList = Object.values(grouped).filter (g) ->
+        g.username != req.user.username
 
-    res.json { created, updated, total: items.length }
-    send_bulk_assignment_email req, res, groupedList, ->
-      registerAudit(req, res, "Bulk assigned #{items.length} test(s)", "ASSIGN")
+      res.json { created, updated, total: items.length }
+      send_bulk_assignment_email req, res, groupedList, ->
+        registerAudit(req, res, "Bulk assigned #{items.length} test(s)", "ASSIGN")
+
+  # Resolve every assignee first so an unknown username rejects the request before anything is created
+  async.eachSeries items, ((item, cb) -> resolveAssignee(item, cb)), (rErr) ->
+    if rErr
+      return res.status(400).json {error: rErr}
+    processItems()
 
 # Send follow-up reminder emails for specific assignment IDs
 # Body: { ids: [assignmentId, ...] }
@@ -124,7 +133,7 @@ router.put '/resolve/bulk', requireRole('admin', 'operator'), (req, res, next) -
 
   Assignment.updateMany(
     { _id: { $in: req.body.ids }, state: 'OPEN' },
-    { state: 'RESOLVED' }
+    { state: 'RESOLVED', resolved_at: new Date(), resolved_reason: 'triage' }
   ).exec (err, result) ->
     if err then return next(err)
     res.json { resolved: result.nModified or result.modifiedCount or 0 }
@@ -204,54 +213,57 @@ router.post '/',  (req, res, next) ->
     res.status(400)
     return res.json ({error: "key user or username is requried"})
   
-  if(req.body.product && req.body.type && req.body.uid)
-    Assignment.find({ product: req.body.product, type: req.body.type, uid: req.body.uid, state: "OPEN" })
-    .exec((err, assignments) ->
-      if(err)
-        return next(err)
-      # check existing assignemnt has the same failure with the new one
-      if(assignments)
-        async.detect(assignments,
-        (item, callback) ->
-          Assignment.hasSameFailure(req.body, item, callback)
-        (err,assignment) ->
-          if(assignment)
-            Assignment.appendAssignment(assignment, req.body)
-            assignment.save (err, rs) ->
-              if err
-                return next(err)
-              res.json rs
-              send_assignment_email(req,res,req.body,rs)
-              registerAudit(req,res,"Change Assignment to " + req.body.username, "ASSIGN")
-          else
-            new Assignment(req.body).save((err, rs) ->
+  resolveAssignee req.body, (rErr) ->
+    if rErr
+      return res.status(400).json({error: rErr})
+    if(req.body.product && req.body.type && req.body.uid)
+      Assignment.find({ product: req.body.product, type: req.body.type, uid: req.body.uid, state: "OPEN" })
+      .exec((err, assignments) ->
+        if(err)
+          return next(err)
+        # check existing assignemnt has the same failure with the new one
+        if(assignments)
+          async.detect(assignments,
+          (item, callback) ->
+            Assignment.hasSameFailure(req.body, item, callback)
+          (err,assignment) ->
+            if(assignment)
+              Assignment.appendAssignment(assignment, req.body)
+              assignment.save (err, rs) ->
+                if err
+                  return next(err)
+                res.json rs
+                send_assignment_email(req,res,req.body,rs)
+                registerAudit(req,res,"Change Assignment to " + req.body.username, "ASSIGN")
+            else
+              new Assignment(req.body).save((err, rs) ->
+                if err
+                  return next(err)
+                res.json rs
+                send_assignment_email(req,res,req.body,rs)
+                registerAudit(req,res,"Assign to " + req.body.username, "ASSIGN")
+              )
+            )
+        else
+          new Assignment(req.body).save((err, rs) ->
               if err
                 return next(err)
               res.json rs
               send_assignment_email(req,res,req.body,rs)
               registerAudit(req,res,"Assign to " + req.body.username, "ASSIGN")
             )
-          )
-      else
-        new Assignment(req.body).save((err, rs) ->
-            if err
-              return next(err)
-            res.json rs
-            send_assignment_email(req,res,req.body,rs)
-            registerAudit(req,res,"Assign to " + req.body.username, "ASSIGN")
-          )
-      )
-  else if (req.body.product)
-    new Assignment(req.body).save((err, rs) ->
-        if err
-          return next(err)
-        res.json rs
-        send_assignment_email(req,res,req.body,rs)
-        registerAudit(req,res,"Assign to" + req.body.username, "ASSIGN")
-      )
-  else
-    res.status(400)
-    return res.json {error: "Missing mandatory parameters: Product, type or uid"}
+        )
+    else if (req.body.product)
+      new Assignment(req.body).save((err, rs) ->
+          if err
+            return next(err)
+          res.json rs
+          send_assignment_email(req,res,req.body,rs)
+          registerAudit(req,res,"Assign to" + req.body.username, "ASSIGN")
+        )
+    else
+      res.status(400)
+      return res.json {error: "Missing mandatory parameters: Product, type or uid"}
 
 #mainly used for unassign
 router.put '/:id',  (req, res, next) ->

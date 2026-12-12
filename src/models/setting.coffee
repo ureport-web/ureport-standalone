@@ -111,6 +111,7 @@ autoHealSettingsSchema = new Schema(
     exclude_quarantined:     { type: Boolean, default: false }
     new_failures_only:       { type: Boolean, default: true }
     dedup_days:              { type: Number, default: 7 }  # days a signal for the same test and error blocks a new one; an open PR blocks until the signal expires
+    max_consecutive_errors:  { type: Number, default: 2 }  # stop opening signals for a test once its last N signals in the lane all ended in error (it cannot run in the agent container); 0 = disabled
     max_failure_rate:        { type: Number, default: 0 }  # skip the build when more than this % of its tests fail (likely an outage); 0 = disabled
     max_prior_failures:      { type: Number, default: 3 }  # skip test if failed in last N consecutive builds; 0 = disabled
     max_signals_per_trigger: { type: Number, default: 10 }

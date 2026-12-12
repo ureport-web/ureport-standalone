@@ -43,7 +43,9 @@ applyStatusFilter = (tests, statusParam) ->
     tests.filter (t) -> statuses.indexOf(t.status) != -1
 
 router.get '/by-uid/:uid', (req, res, next) ->
+    # The newest run: with no sort the database may hand back the oldest, whose build is long gone from the lane
     Test.findOne({ uid: req.params.uid })
+    .sort({ _id: -1 })
     .select('_id uid name status build product type file error_message')
     .exec((err, test) ->
       if err then return res.status(500).json({ error: err.message })

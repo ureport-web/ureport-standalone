@@ -1,0 +1,1 @@
+function i(n){if(n==null||isNaN(n))return"-";let u=["B","KB","MB","GB","TB"],t=Math.abs(n),r=0;for(;t>=1024&&r<u.length-1;)t/=1024,r++;let e=r===0?String(Math.round(t)):t.toFixed(t>=100?0:1);return`${n<0?"-":""}${e} ${u[r]}`}function l(n){return n==null||isNaN(n)?"-":i(n*1024*1024)}export{i as a,l as b};

@@ -3,23 +3,16 @@ Schema = mongoose.Schema
 
 healPlaybookSchema = new Schema(
   name: { type: String, required: true }
-  mode:
-    type: String
-    enum: ['guided', 'agent_delegation']
-    default: 'guided'
   active: { type: Boolean, default: true }
-  # guided mode: fixed 4-stage pipeline config
+  # pipeline config
   # {
   #   checkout:  { enabled, branchPrefix, baseBranch }
   #   aiFix:     { enabled, instructions }
-  #   verify:    { enabled }
   #   createPr:  { enabled, titleTemplate, baseBranch }
   # }
   pipeline: Schema.Types.Mixed
-  # agent_delegation mode: goal prompt sent to the AI CLI tool
-  prompt: { type: String }
-  # agent_delegation mode: which CLI provider to use ('claude-cli' | 'gemini-cli')
-  provider: { type: String }
+  # Names of the environment variables the agent must have for this playbook (never their values)
+  required_env: { type: [String], default: [] }
   created_at: { type: Date, default: Date.now }
   updated_at: { type: Date, default: Date.now }
 )

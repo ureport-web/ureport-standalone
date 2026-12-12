@@ -7,6 +7,9 @@ InvestigatedTest = require('../models/investigated_test')
 ObjectId = require('mongoose').Types.ObjectId;
 
 registerAudit = require('../utils/register_audit')
+Assignment = require('../models/assignment')
+{ resolveAssignmentsForTriage } = require('../utils/assignment_resolver')
+logger = require('../utils/logger')
 AccessControl = require('../utils/ac_grants')
 getSystemSetting = require('../utils/getSystemSetting')
 { escapeRegex, safeRegex } = require('../utils/regex_utils')
@@ -45,7 +48,10 @@ router.post '/',  (req, res, next) ->
             if err
                 return next(err)
             registerAudit(req, res, "Triaged", "Triaged")
-            res.json invTest
+            # Triage answers "who is looking at this", so the open assignment for the same failure is closed
+            resolveAssignmentsForTriage Assignment, invTest, (rErr) ->
+                logger.error("[investigated_test] could not close assignments after triage", rErr) if rErr
+                res.json invTest
     )
 
 router.post '/multi',  (req, res, next) ->
@@ -68,7 +74,9 @@ router.post '/multi',  (req, res, next) ->
               type: if types.length == 1 then types[0] else 'UNKNOWN',
               origin: { count: tests.length, tests: tests }
           })
-          res.json invTests
+          resolveAssignmentsForTriage Assignment, invTests, (rErr) ->
+              logger.error("[investigated_test] could not close assignments after triage", rErr) if rErr
+              res.json invTests
     );
 
 router.delete '/:id/:user',  (req, res, next) ->

@@ -1,0 +1,1 @@
+function r(e){if(e.status==="done")return 100;let t=e.total_tests?e.deleted_tests:e.builds_deleted,n=e.total_tests?e.total_tests:e.total_builds;return n?Math.min(99,Math.round(t/n*100)):0}function u(e){return e?` ${e.toLocaleString()} kept ${e===1?"build is":"builds are"} not included.`:""}export{r as a,u as b};

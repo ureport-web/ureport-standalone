@@ -1,7 +1,7 @@
 chai   = require('chai')
 should = chai.should()
 
-{ matchesScope, evaluateThreshold, filterByNamePattern, hasConsecutivePasses, extrasToKey } = require('../../src/utils/quarantine_evaluator')
+{ matchesScope, evaluateThreshold, filterByNamePattern, hasConsecutivePasses, extrasToKey, buildUpsertOp } = require('../../src/utils/quarantine_evaluator')
 
 # ---------------------------------------------------------------------------
 # matchesScope
@@ -360,3 +360,40 @@ describe 'matchesScope — extras', ->
     rule  = { scope: { stage: 'prod', extras: { region: 'us-east' } } }
     build = { stage: 'staging', extras: new Map([['region', 'us-east']]) }
     matchesScope(rule, build).should.equal false
+
+# ---------------------------------------------------------------------------
+# buildUpsertOp — quarantined_at marks the start of a stay
+# ---------------------------------------------------------------------------
+describe 'buildUpsertOp', ->
+  build = { product: 'checkout-service', type: 'nightly-regression' }
+  rule  = { _id: 'r1', name: 'Total failures >= 3' }
+  item  = { uid: 'checkout > pay with saved card', failCount: 4, mode: 'total' }
+  op = (existingDoc, overrideCycle = 1) ->
+    buildUpsertOp(existingDoc, item, build, rule, {}, 10, overrideCycle)
+
+  it 'sets quarantined_at when the test is quarantined for the first time', ->
+    op(null).$set.quarantined_at.should.be.an.instanceof Date
+
+  it 'keeps quarantined_at while the test stays quarantined, so the start date does not drift', ->
+    existing = { is_active: true, cycle: 1, quarantined_at: new Date('2026-11-01T00:00:00Z') }
+    result = op(existing)
+    result.$set.should.not.have.property 'quarantined_at'
+    result.$set.should.not.have.property 'cycle'
+
+  it 'still refreshes the rule and the fail counts of an active record', ->
+    result = op({ is_active: true, cycle: 1 })
+    result.$set.rule_name.should.equal 'Total failures >= 3'
+    result.$set.fail_snapshot.should.equal 4
+    result.$set.build_snapshot.should.equal 10
+
+  it 'sets a new quarantined_at and the next cycle when a resolved test is quarantined again', ->
+    result = op({ is_active: false, cycle: 2, quarantined_at: new Date('2026-10-01T00:00:00Z') })
+    result.$set.quarantined_at.should.be.an.instanceof Date
+    result.$set.quarantined_at.getTime().should.be.above new Date('2026-10-01T00:00:00Z').getTime()
+    result.$set.cycle.should.equal 3
+    result.$unset.should.have.property 'resolved_at'
+
+  it 'restores the cycle count from history when the live record was deleted by the TTL', ->
+    result = op(null, 4)
+    result.$setOnInsert.cycle.should.equal 4
+

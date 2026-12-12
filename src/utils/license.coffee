@@ -57,7 +57,14 @@ initLicense = (cb) ->
       _state = validateLicense(_rawToken)
     cb?()
 
+# The state lives in the memory of each cluster worker, and saving a licence in the UI updates only the worker that
+# took the request. Every worker re-reads the stored key now and then, so they agree within one interval.
+startLicenseRefresh = (intervalMs = 30000) ->
+  timer = setInterval (-> initLicense()), intervalMs
+  timer.unref() if timer.unref
+  timer
+
 getRawToken = -> _rawToken
 setRawToken = (token) -> _rawToken = token
 
-module.exports = { validateLicense, getLicenseState, getRawToken, setRawToken, invalidateCache, setCachedState, initLicense, COMMUNITY_JWT }
+module.exports = { validateLicense, getLicenseState, getRawToken, setRawToken, invalidateCache, setCachedState, initLicense, startLicenseRefresh, COMMUNITY_JWT }

@@ -208,6 +208,7 @@ if (config !== undefined) {
   app.use("/api/assignment", isAuthenticatedMid);
   app.use("/api/tracking", isAuthenticatedMid);
   app.use("/api/quarantine", isAuthenticatedMid);
+  app.use("/api/insights", isAuthenticatedMid);
   app.use("/api/audit", isAuthenticatedMid);
 
   // Block mutating API requests for all users on demo instance.
@@ -322,10 +323,12 @@ if (config !== undefined) {
   const userFav = require("./src/routes/user_favorite");
   const analytics = require("./src/routes/analytics");
   const quarantine = require("./src/routes/quarantined_test");
+  const insights = require("./src/routes/insights");
   const aiAnalysis = require("./src/routes/ai_analysis");
   const preset = require("./src/routes/preset");
   const mcp = require("./src/routes/mcp");
 
+  // list of endpoints for readonly page
   const shared = require("./src/routes/shared/shared");
 
   // E2E / load-testing switch. A full Playwright run issues thousands of calls
@@ -403,6 +406,7 @@ if (config !== undefined) {
   app.use("/api/analytics", isAuthenticatedMid);
   app.use("/api/analytics", analytics);
   app.use("/api/quarantine", quarantine);
+  app.use("/api/insights", insights);
   app.use("/api/preset", isAuthenticatedMid);
   app.use("/api/preset", preset);
   app.use("/api/ai", isAuthenticatedMid);
@@ -423,7 +427,7 @@ if (config !== undefined) {
   });
 
   // Init license state from DB after mongoose connects
-  const { initLicense } = require("./src/utils/license");
+  const { initLicense, startLicenseRefresh } = require("./src/utils/license");
   const applyAuditTTL = require("./src/utils/apply_audit_ttl");
   const SystemSetting = require("./src/models/system_setting");
   const mongoose = require("mongoose");
@@ -439,10 +443,12 @@ if (config !== undefined) {
   if (mongoose.connection.readyState === 1) {
     initLicense(() => console.log("License initialized"));
     initAuditTTL();
+    if (process.env.NODE_ENV !== "test") startLicenseRefresh();
   } else {
     mongoose.connection.once("open", () => {
       initLicense(() => console.log("License initialized"));
       initAuditTTL();
+      if (process.env.NODE_ENV !== "test") startLicenseRefresh();
     });
   }
 

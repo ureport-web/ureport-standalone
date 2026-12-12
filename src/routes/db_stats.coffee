@@ -8,6 +8,8 @@ AccessControl = require('../utils/ac_grants')
 
 Build = require('../models/build')
 Test  = require('../models/test')
+SystemSetting = require('../models/system_setting')
+{ computeUsage } = require('../utils/db_usage')
 
 TRACKED = ['builds', 'tests']
 BATCH_SIZE  = 200
@@ -68,7 +70,8 @@ router.get '/stats', (req, res, next) ->
   Promise.all([
     db.command({ collStats: 'builds' }).catch -> null
     db.command({ collStats: 'tests'  }).catch -> null
-  ]).then ([buildStats, testStats]) ->
+    SystemSetting.findOne({ name: 'SYSTEM_SETTING' }).select('data_retention').lean().exec().catch -> null
+  ]).then ([buildStats, testStats, systemSetting]) ->
     buildCount      = buildStats?.count          or 0
     testCount       = testStats?.count           or 0
     buildStorage    = buildStats?.storageSize    or 0
@@ -89,6 +92,8 @@ router.get '/stats', (req, res, next) ->
       raw:
         builds: buildStats
         tests:  testStats
+      # additive: how full the database is by data size (not file size), against the retention quota
+      usage: computeUsage(buildStats, testStats, systemSetting?.data_retention)
   .catch (e) ->
     next(e)
 
@@ -132,7 +137,14 @@ router.post '/estimate/before-date', (req, res, next) ->
       sizeFormatted:  formatBytes(estimatedBytes)
   .catch (e) -> next(e)
 
-# Strip Steps: estimate bytes freed by removing steps from ALL tests before a date
+# Strip Steps: estimate the bytes freed by taking the steps out of the tests of builds before a date. Only some tests carry steps
+# and they are far bigger than the rest, so the sample must be fair: $sample as the FIRST stage of a pipeline uses a random cursor
+# that favours big documents (it said 215 GB for a 36 GB database), so builds are sampled first and the tests are then drawn from
+# inside those builds, where $sample is a true random pick. The bytes are data bytes (BSON), the same measure retention uses. Kept
+# builds are never touched, so they are left out. The job itself is POST /api/build/purge/strip-steps.
+STEP_SAMPLE_BUILDS = 150
+STEP_SAMPLE_TESTS = 3000
+STEP_SAMPLE_MAX_BUILD_TESTS = 2000
 router.post '/estimate/strip-steps', (req, res, next) ->
   if (!AccessControl.canAccessReadAny(req.user.role, 'setting'))
     return res.status(403).json({ error: "You don't have permission to perform this action" })
@@ -144,68 +156,56 @@ router.post '/estimate/strip-steps', (req, res, next) ->
   if isNaN(untilCutoff.getTime())
     return res.status(400).json({ error: 'untilDate is not a valid date' })
 
-  query =
-    start_time: { $lt: untilCutoff }
+  estimateStripSteps(untilCutoff, res, next)
 
-  estimateStripSteps(query, res, next)
-
-estimateStripSteps = (query, res, next) ->
-  db = mongoose.connection.db
+estimateStripSteps = (cutoff, res, next) ->
+  keptTests = ->
+    Build.find({ start_time: { $lt: cutoff }, 'keep.at': { $ne: null } }).select('_id').limit(500).lean().exec().then (kept) ->
+      return 0 if kept.length is 0
+      Test.countDocuments({ build: { $in: kept.map((b) -> b._id) } }).exec()
+  # a fair sample of tests of builds that would be touched: random builds, not too big, then random tests of those builds
+  sampleTests = ->
+    Build.aggregate([
+      { $match: { start_time: { $lt: cutoff }, 'keep.at': null, steps_removed_at: null, tests_removed_at: null } }
+      { $sample: { size: STEP_SAMPLE_BUILDS * 5 } }
+      { $project: { _id: 1 } }
+    ]).exec().then (builds) ->
+      ids = builds.map((b) -> b._id)
+      return [] if ids.length is 0
+      Test.aggregate([{ $match: { build: { $in: ids } } }, { $group: { _id: '$build', n: { $sum: 1 } } }]).exec().then (counts) ->
+        usable = counts.filter((c) -> c.n >= 1 and c.n <= STEP_SAMPLE_MAX_BUILD_TESTS).slice(0, STEP_SAMPLE_BUILDS).map((c) -> c._id)
+        return [] if usable.length is 0
+        Test.aggregate([{ $match: { build: { $in: usable } } }, { $sample: { size: STEP_SAMPLE_TESTS } }]).exec()
   Promise.all([
-    Test.countDocuments(query).exec()
-    Test.find(query).limit(SAMPLE_SIZE).lean().exec()
-    db.command({ collStats: 'tests' }).catch -> null
-  ]).then ([totalCount, docs, testStats]) ->
+    Test.countDocuments({ start_time: { $lt: cutoff } }).exec()
+    sampleTests()
+    keptTests()
+  ]).then ([totalCount, docs, keptCount]) ->
     if docs.length is 0
-      return res.json { testCount: 0, estimatedBytes: 0, sizeFormatted: '0 B', note: 'No matching tests found' }
+      return res.json { testCount: 0, estimatedBytes: 0, sizeFormatted: '0 B', kept_tests_skipped: keptCount, note: 'No matching tests found' }
 
-    # Use perDocDiskBytes (storageSize/count) — stable, actual on-disk avg that already accounts
-    # for real compression. Derive step fraction from BSON (compression-neutral): stepDelta/totalDocBson.
-    # Estimate = totalCount * fractionWithSteps * perDocDiskBytes * avgStepBsonFraction.
-    # Avoids applying collection-average compression ratio to step data which compresses much better.
-    diskBytesPerDoc = perDocDiskBytes(testStats)
+    stepBytesOf = (doc) ->
+      rest = Object.assign({}, doc)
+      delete rest.setup
+      delete rest.body
+      delete rest.teardown
+      Math.max(0, bsonInst.calculateObjectSize(doc) - bsonInst.calculateObjectSize(rest))
+    withSteps = docs.filter (doc) -> doc.setup or doc.body or doc.teardown
+    if withSteps.length is 0
+      return res.json { testCount: 0, estimatedBytes: 0, sizeFormatted: '0 B', kept_tests_skipped: keptCount, note: 'No tests with steps found in the sample' }
 
-    docsWithSteps = docs.filter (doc) -> doc.setup or doc.body or doc.teardown
-    fractionWithSteps = docsWithSteps.length / docs.length
-
-    if docsWithSteps.length is 0
-      return res.json { testCount: 0, estimatedBytes: 0, sizeFormatted: '0 B', note: 'No tests with steps found in sample' }
-
-    totalStepFraction = docsWithSteps.reduce (sum, doc) ->
-      totalBson = bsonInst.calculateObjectSize(doc)
-      return sum if totalBson is 0
-      withoutSteps = bsonInst.calculateObjectSize(Object.assign({}, doc, { body: undefined, setup: undefined, teardown: undefined }))
-      stepDelta = Math.max(0, totalBson - withoutSteps)
-      sum + (stepDelta / totalBson)
-    , 0
-
-    avgStepBsonFraction = totalStepFraction / docsWithSteps.length
-    estimatedTestCount  = Math.round(totalCount * fractionWithSteps)
-    estimatedBytes      = estimatedTestCount * diskBytesPerDoc * avgStepBsonFraction
+    candidates          = Math.max(0, totalCount - keptCount)
+    fractionWithSteps   = withSteps.length / docs.length
+    stepBytesPerTest    = withSteps.reduce(((sum, doc) -> sum + stepBytesOf(doc)), 0) / docs.length
+    estimatedTestCount  = Math.round(candidates * fractionWithSteps)
+    estimatedBytes      = candidates * stepBytesPerTest
     res.json
-      testCount:      estimatedTestCount
-      estimatedBytes: Math.round(estimatedBytes)
-      sizeFormatted:  formatBytes(estimatedBytes)
-      note:           "#{docsWithSteps.length}/#{docs.length} sampled docs have steps (#{Math.round(fractionWithSteps * 100)}%); steps avg #{Math.round(avgStepBsonFraction * 100)}% of doc BSON"
+      testCount:          estimatedTestCount
+      estimatedBytes:     Math.round(estimatedBytes)
+      sizeFormatted:      formatBytes(estimatedBytes)
+      kept_tests_skipped: keptCount
+      note:               "#{withSteps.length}/#{docs.length} sampled tests have steps (#{Math.round(fractionWithSteps * 100)}%), about #{formatBytes(stepBytesPerTest * docs.length / withSteps.length)} of steps each. An estimate from a random sample of builds and tests: it can be off by up to about half, because a few tests carry most of the steps."
   .catch (e) -> next(e)
-
-# Strip Steps purge: remove setup/body/teardown from all tests before a date
-router.post '/purge/strip-steps', requireRole('admin'), (req, res, next) ->
-
-  unless req.body.untilDate
-    return res.status(400).json({ error: 'untilDate is required' })
-
-  untilCutoff = new Date(req.body.untilDate)
-  if isNaN(untilCutoff.getTime())
-    return res.status(400).json({ error: 'untilDate is not a valid date' })
-
-  query =
-    start_time: { $lt: untilCutoff }
-    $or: [{ setup: { $exists: true } }, { body: { $exists: true } }, { teardown: { $exists: true } }]
-
-  Test.updateMany(query, { $unset: { setup: '', body: '', teardown: '' } }).exec (err, result) ->
-    if err then return next(err)
-    res.json { modifiedCount: result.nModified }
 
 # Level 3: estimate bytes freed by deleting all builds under product+type
 router.post '/estimate/by-lane', (req, res, next) ->
