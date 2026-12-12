@@ -3,6 +3,7 @@ mongoose = require('mongoose')
 HealSignal    = require('../models/heal_signal')
 HealExclusion = require('../models/heal_exclusion')
 Preset        = require('../models/preset')
+Build         = require('../models/build')
 
 # Auto-heal tools for the MCP server. Read-only: nothing here creates, changes or deletes a signal or a rule.
 # Outputs are trimmed (long text cut, progress reduced to messages) so an AI client is not flooded.
@@ -17,6 +18,33 @@ cut = (text, max) ->
 
 reply = (data) ->
   { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] }
+
+LANE_FIELDS = ['version', 'team', 'browser', 'device', 'platform', 'platform_version', 'stage']
+
+# Signals a user started by hand (and old ones) have no lane stored. Take it from the build of the signal instead,
+# marked lane_from_build. Rows without a build_id, or whose build is gone, keep lane null.
+fillLanes = (rows) ->
+  ids = rows.filter((r) -> not r.lane and r.build_id and mongoose.Types.ObjectId.isValid(r.build_id)).map((r) -> r.build_id)
+  if ids.length is 0 then return Promise.resolve(rows)
+  new Promise((resolve) ->
+    Build.find({ _id: { $in: Array.from(new Set(ids)) } }).select('version team browser device platform platform_version stage extras').lean().exec((err, builds) ->
+      if err then return resolve(rows)
+      byId = {}
+      builds.forEach((b) -> byId[b._id.toString()] = b)
+      rows.forEach((r) ->
+        b = if r.lane then null else byId[r.build_id]
+        if b
+          lane = {}
+          LANE_FIELDS.forEach((f) -> if b[f] then lane[f] = b[f])
+          extras = {}
+          Object.keys(b.extras or {}).forEach((k) -> if b.extras[k] then extras[k] = b.extras[k])
+          if Object.keys(extras).length then lane.extras = extras
+          r.lane = lane
+          r.lane_from_build = true
+      )
+      resolve(rows)
+    )
+  )
 
 # One line per signal: enough to list and decide which one to open
 compactSignal = (s) ->
@@ -141,10 +169,22 @@ register = (server, helpers) ->
     else
       callback(new Error('Provide either preset, or product and type'))
 
+  # Lane filters match the lane stored on the signal; signals without a stored lane (started by hand, or old) never match them
+  LANE_ARGS =
+    version:  z.string().optional().describe('Only signals of this lane version (case-insensitive exact). Signals without a stored lane are left out.')
+    team:     z.string().optional().describe('Only signals of lanes with this team (case-insensitive exact)')
+    browser:  z.string().optional().describe('Only signals of lanes with this browser (case-insensitive exact)')
+    device:   z.string().optional().describe('Only signals of lanes with this device (case-insensitive exact)')
+    platform: z.string().optional().describe('Only signals of lanes with this platform (case-insensitive exact)')
+    stage:    z.string().optional().describe('Only signals of lanes with this stage (case-insensitive exact)')
+  addLaneFilters = (query, args) ->
+    ['version', 'team', 'browser', 'device', 'platform', 'stage'].forEach((f) -> if args[f] then query['lane.' + f] = ciExact(args[f]))
+    query
+
   sinceDate = (days) -> new Date(Date.now() - Math.min(days, MAX_DAYS) * 24 * 60 * 60 * 1000)
 
   server.tool('get_heal_signals',
-    'List Auto-Heal signals (attempts to fix a failing test), newest first. Read-only. Filter by product+type (case-insensitive), test_uid, status, dispatch_mode, since_days. Statuses: completed = finished with no pull request (test passed on rerun, see completion_reason flaky / not_reproducible), pr_created = a fix PR exists (pr_url), test_failed = fix tried, still failing, bug_confirmed = real product bug (bug_tracking_url), error / timed_out / no_agent = did not run to the end, pending / queued / running / open / claimed = in flight. Signals are kept for 90 days. Call get_heal_signal for the full detail of one.',
+    'List Auto-Heal signals (attempts to fix a failing test), newest first. Read-only. Filter by product+type (case-insensitive), test_uid, status, dispatch_mode, since_days, and by lane (version, team, browser, device, platform, stage; only signals with a stored lane match). Statuses: completed = finished with no pull request (test passed on rerun, see completion_reason flaky / not_reproducible), pr_created = a fix PR exists (pr_url), test_failed = fix tried, still failing, bug_confirmed = real product bug (bug_tracking_url), error / timed_out / no_agent = did not run to the end, pending / queued / running / open / claimed = in flight. Signals are kept for 90 days. A signal without a stored lane (started by hand, or old) gets the lane of its build (lane_from_build true). Set compact true for a short row per signal (id, status, reason, test, lane, time, PR link) when listing many, e.g. a week of signals; the default rows carry error text and a summary and are large. Call get_heal_signal for the full detail of one.',
     {
       product:       z.string().optional()
       type:          z.string().optional()
@@ -154,10 +194,18 @@ register = (server, helpers) ->
       dispatch_mode: z.enum(['agent', 'external']).optional()
       since_days:    z.number().int().min(1).max(MAX_DAYS).optional().default(30)
       limit:         z.number().int().min(1).max(100).optional().default(25)
+      compact:       z.boolean().optional().default(false).describe('true = short rows without error text, summary and ids of build / test run')
+      version:  LANE_ARGS.version
+      team:     LANE_ARGS.team
+      browser:  LANE_ARGS.browser
+      device:   LANE_ARGS.device
+      platform: LANE_ARGS.platform
+      stage:    LANE_ARGS.stage
     },
-    ({ product, type, test_uid, test_name, status, dispatch_mode, since_days, limit }) ->
+    ({ product, type, test_uid, test_name, status, dispatch_mode, since_days, limit, compact, version, team, browser, device, platform, stage }) ->
       new Promise((resolve, reject) ->
         query = { triggered_at: { $gte: sinceDate(since_days) } }
+        addLaneFilters(query, { version, team, browser, device, platform, stage })
         if product   then query.product  = ciExact(product)
         if type      then query.type     = ciExact(type)
         if test_uid  then query.test_uid = test_uid
@@ -172,7 +220,20 @@ register = (server, helpers) ->
           .select('-progress_log -step_outputs -playbook_snapshot -attempted_diff -test_output')
           .exec((err, signals) ->
             if err then return reject(err)
-            resolve(reply({ total: signals.length, signals: signals.map(compactSignal) }))
+            fillLanes(signals.map(compactSignal)).then((rows) ->
+              if compact
+                rows = rows.map((r) -> {
+                  id: r.id
+                  status: r.status
+                  completion_reason: r.completion_reason
+                  test_uid: r.test_uid
+                  test_name: r.test_name
+                  lane: r.lane
+                  triggered_at: r.triggered_at
+                  pr_url: r.pr_url
+                })
+              resolve(reply({ total: signals.length, compact: compact, signals: rows }))
+            )
           )
       )
   )
@@ -187,24 +248,31 @@ register = (server, helpers) ->
         HealSignal.findById(signal_id).exec((err, signal) ->
           if err then return reject(err)
           unless signal then return resolve(reply({ error: 'Signal not found (signals are deleted after 90 days)' }))
-          resolve(reply(detailSignal(signal)))
+          fillLanes([detailSignal(signal)]).then((rows) -> resolve(reply(rows[0])))
         )
       )
   )
 
   server.tool('get_heal_summary',
-    'Summarise Auto-Heal for a lane over the last N days: signals by status, how many ended with a PR, passed on rerun without a code change (flaky), or confirmed a product bug, who triggered them (auto vs a user), average minutes to finish, the most common failure groups and the latest PRs. Read-only. Give a preset name (from list_presets) or product+type. A preset is scoped by the product and type of its first lane.',
+    'Summarise Auto-Heal for a lane over the last N days: signals by status, how many ended with a PR, passed on rerun without a code change (flaky), or confirmed a product bug, who triggered them (auto vs a user), average minutes to finish, the most common failure groups and the latest PRs. Read-only. Give a preset name (from list_presets) or product+type. A preset is scoped by the product and type of its first lane. Lane filters (version, team, browser, device, platform, stage) narrow it further; only signals with a stored lane match them.',
     {
       preset:  z.string().optional()
       product: z.string().optional()
       type:    z.string().optional()
       days:    z.number().int().min(1).max(MAX_DAYS).optional().default(7)
+      version:  LANE_ARGS.version
+      team:     LANE_ARGS.team
+      browser:  LANE_ARGS.browser
+      device:   LANE_ARGS.device
+      platform: LANE_ARGS.platform
+      stage:    LANE_ARGS.stage
     },
-    ({ preset, product, type, days }) ->
+    ({ preset, product, type, days, version, team, browser, device, platform, stage }) ->
       new Promise((resolve, reject) ->
         resolveLane(preset, product, type, (err, lane) ->
           if err then return reject(err)
           query = { product: ciExact(lane.product), type: ciExact(lane.type), triggered_at: { $gte: sinceDate(days) } }
+          addLaneFilters(query, { version, team, browser, device, platform, stage })
           HealSignal.find(query)
             .sort({ triggered_at: -1 })
             .limit(5000)
@@ -288,4 +356,4 @@ register = (server, helpers) ->
       )
   )
 
-module.exports = { register, healForTests, healForNewFailures }
+module.exports = { register, healForTests, healForNewFailures, cut, reply }

@@ -7,6 +7,7 @@ registerAudit = require('../utils/register_audit')
 logger = require('../utils/logger')
 { requireRole } = require('../utils/route_guards')
 { extrasToKey } = require('../utils/quarantine_evaluator')
+{ uidSearchQuery } = require('../utils/uid_search')
 
 SCOPE_FIELDS = ['version', 'team', 'browser', 'device', 'platform', 'platform_version', 'stage']
 
@@ -64,8 +65,11 @@ router.post '/filter', (req, res, next) ->
     query.type = req.body.type
   if req.body.is_active != undefined
     query.is_active = req.body.is_active
-  if req.body.uid_search
-    query.uid = { $regex: req.body.uid_search, $options: 'i' }
+  # An exact uid: a test uid can hold regex characters (brackets, parentheses), so a link must not send it as uid_search
+  if req.body.uid
+    query.uid = String(req.body.uid)
+  else if req.body.uid_search
+    query.uid = uidSearchQuery(String(req.body.uid_search))
   if req.body.min_cycle and req.body.min_cycle > 1
     query.cycle = { $gte: req.body.min_cycle }
   if req.body.scope
@@ -88,7 +92,7 @@ router.get '/history', (req, res, next) ->
     res.json docs
 
 # PUT /:id — manual resolve (set is_active: false, optionally is_exempt: true)
-router.put '/:id', (req, res, next) ->
+router.put '/:id', requireRole('admin'), (req, res, next) ->
   registerAudit(req, res, 'QUARANTINE_RESOLVE', 'Resolve Quarantine', 'quarantine', { uid: req.params.id, product: 'SYSTEM', type: 'QUARANTINE' })
   resolvedAt = new Date()
   update = { is_active: false, resolved_at: resolvedAt }

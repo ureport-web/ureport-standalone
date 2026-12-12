@@ -89,6 +89,31 @@ article .markdown > h3,
   margin-top: 1.75rem;
 }
 
+/* Glossary: each term is a block. The term is a clear heading, and its labels
+   ("What it is.", "Why it exists.", "Example.") are small caps labels, so the two never look alike. */
+.docs-doc-id-glossary .markdown h3 {
+  font-size: 1.3rem;
+  font-weight: 700;
+  color: var(--ifm-color-primary);
+  margin-top: 2.75rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--ifm-color-emphasis-300);
+}
+
+.docs-doc-id-glossary .markdown h2 + h3 {
+  margin-top: 1.5rem;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.docs-doc-id-glossary .markdown p > strong:first-child {
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ifm-color-emphasis-700);
+}
+
 /* --- Code blocks — match Angular .code-block --- */
 .prism-code {
   border-radius: 8px !important;

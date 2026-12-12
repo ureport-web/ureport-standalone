@@ -38,7 +38,7 @@ describe 'Authorization gates', ->
   adminOnly = [
     ['post',   "/api/plugins/x/install", {}]
     ['post',   "/api/plugins/x/load", {}]
-    ['post',   "/api/admin/db/purge/strip-steps", { untilDate: '2000-01-01' }]
+    ['post',   "/api/build/purge/strip-steps", { untilDate: '2000-01-01' }]
     ['delete', "/api/quarantine/#{VALID_ID}", {}]
     ['delete', "/api/quarantine", { ids: [VALID_ID] }]
   ]
@@ -77,7 +77,7 @@ describe 'Authorization gates', ->
       return
 
     it 'admin can strip-steps (gate passes)', (done) ->
-      call 'post', '/api/admin/db/purge/strip-steps', cookies.admin, { untilDate: '2000-01-01' }, (res) ->
+      call 'post', '/api/build/purge/strip-steps', cookies.admin, { untilDate: '2000-01-01' }, (res) ->
         res.should.have.status 200
         done()
       return

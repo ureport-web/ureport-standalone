@@ -24,6 +24,8 @@ systemSettingSchema = new Schema(
 	# Shape defined by the auto-heal plugin — see plugins/auto-heal/index.js
 	# { tokens: [{ hash, name, created_at, last_connected_at }], ...future settings }
 	heal_agent: Schema.Types.Mixed,
+	# Shape defined by the data-retention plugin: see plugins/data-retention/settings.js
+	data_retention: Schema.Types.Mixed,
 )
 
 systemSettingSchema.statics.updateSetting = (setting, payload) ->
