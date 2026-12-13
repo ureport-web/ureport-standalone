@@ -2919,6 +2919,14 @@ async function main() {
   await Preset.deleteMany({ "lanes.product": { $in: [PRODUCT, ORION_PRODUCT, SANDBOX_PRODUCT] } });
   await AiAnalysis.deleteMany({ product: { $in: [PRODUCT, ORION_PRODUCT, SANDBOX_PRODUCT] } });
   console.log("  ✓ Cleared presets and AI analysis");
+  // Accounts created by the E2E suite (`e2e-<role>-<ts>`, see e2e/support/api.ts).
+  // A spec that dies before its afterAll leaks one, and the community licence only
+  // allows 5 seats — after a few runs the cap is hit and approving a new user is
+  // disabled, which made K5 skip/fail for reasons unrelated to the product.
+  const purgedUsers = await User.deleteMany({ username: /^e2e-/ });
+  if (purgedUsers.deletedCount) {
+    console.log(`  ✓ Cleared ${purgedUsers.deletedCount} leaked E2E user(s)`);
+  }
 
   await seedProductLine(
     PRODUCT,
