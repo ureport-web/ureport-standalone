@@ -11,6 +11,7 @@ const config = require("config");
 const Build = require("../src/models/build");
 const Test = require("../src/models/test");
 const TestRelation = require("../src/models/test_relation");
+const Assignment = require("../src/models/assignment");
 const Dashboard = require("../src/models/dashboard");
 const Setting = require("../src/models/setting");
 const InvestigatedTest = require("../src/models/investigated_test");
@@ -467,6 +468,24 @@ const SANDBOX_UIDS = [
 ];
 const SANDBOX_META = {
   "sandbox/": { component: "sandbox-service", team: "qa-team", tag: "disposable" },
+};
+
+// ─── Mutation lane ──────────────────────────────────────────────────────────
+// A lane reserved for E2E specs that CHANGE state (set-as-pass, pin, custom
+// state, triage). Product + type is the isolation boundary in UReport:
+// quarantines, relations, presets and every mutation are keyed by it, so no
+// other spec can collide with these rows. Never reuse it for read-only tests,
+// and never point a read-only test at it — that is what keeps the suite
+// re-runnable without cleaning up after each spec.
+const MUTATION_PRODUCT = "QA Sandbox";
+const MUTATION_TYPE = "mutation";
+const MUTATION_UIDS = [
+  "sandbox/mutation-fail-a",
+  "sandbox/mutation-fail-b",
+  "sandbox/mutation-custom-state",
+];
+const MUTATION_META = {
+  "sandbox/": { component: "sandbox-service", team: "qa-team", tag: "mutation" },
 };
 
 const ORION_UIDS = [
@@ -1815,7 +1834,7 @@ async function seedSetting() {
     ],
   };
 
-  await Setting.deleteMany({ product: PRODUCT });
+  await Setting.deleteMany({ product: { $in: [PRODUCT, SANDBOX_PRODUCT] } });
   await Setting.insertMany([
     {
       ...shared,
@@ -1831,6 +1850,34 @@ async function seedSetting() {
       ...shared,
       type: "e2e",
       description: "Acme Platform end-to-end test suite",
+    },
+  ]);
+
+  // Lane settings for the disposable lanes: they carry the custom states so the
+  // context menu offers "Link as Custom State" for the seeded failures.
+  //   cleanup  — read-only disposable lane (relations, quarantine actions)
+  //   mutation — lane reserved for specs that change state (set-as-pass, pin,
+  //              custom state, triage); nothing else may touch it
+  await Setting.insertMany([
+    {
+      product: SANDBOX_PRODUCT,
+      type: SANDBOX_TYPE,
+      description: "QA Sandbox lane for destructive E2E specs",
+      investigated_setting: {
+        customize_state: [
+          { label: "Needs investigation", key: "needs_investigation", color: "#3b82f6", ttl: 30 },
+        ],
+      },
+    },
+    {
+      product: MUTATION_PRODUCT,
+      type: MUTATION_TYPE,
+      description: "QA Sandbox lane reserved for state-changing E2E specs",
+      investigated_setting: {
+        customize_state: [
+          { label: "Needs investigation", key: "needs_investigation", color: "#3b82f6", ttl: 30 },
+        ],
+      },
     },
   ]);
   console.log(`\n  ✓ Product settings for ${PRODUCT} (backend, frontend, e2e)`);
@@ -2438,6 +2485,172 @@ async function seedQuarantinedTests() {
 
 // ─── Presets ──────────────────────────────────────────────────────────────────
 
+// Deterministic failing tests for the status-action E2E specs (D3.1 / D3.2).
+// Clones one sandbox test into the newest sandbox build and forces it to FAIL,
+// because every other seeded lane trends green in its latest build.
+async function seedSandboxFailingTests() {
+  const build = await Build.findOne({ product: SANDBOX_PRODUCT, type: SANDBOX_TYPE })
+    .sort({ build: -1 })
+    .lean();
+  if (!build) return;
+
+  const template = await Test.findOne({ build: build._id }).lean();
+  if (!template) return;
+
+  const specs = [
+    { uid: "sandbox/failing-to-mark-pass", investigate: false },
+    { uid: "sandbox/failing-with-custom-state", investigate: true, rerun: true },
+  ];
+
+  for (const spec of specs) {
+    const doc = JSON.parse(JSON.stringify(template));
+    delete doc._id;
+    delete doc.__v;
+    doc.uid = spec.uid;
+    doc.name = spec.uid;
+    doc.status = "FAIL";
+    doc.is_rerun = false;
+    delete doc.old_status;
+    if (Array.isArray(doc.steps))
+      doc.steps = doc.steps.map((step) => ({ ...step, status: "FAIL" }));
+
+    await Test.deleteMany({ build: build._id, uid: spec.uid }).exec();
+    await Test.create(doc);
+
+    // A rerun is a second attempt of the same test in the same build:
+    // its own Test row with is_rerun = true and the rerun attempt status.
+    if (spec.rerun) {
+      const rerun = JSON.parse(JSON.stringify(doc));
+      rerun.is_rerun = true;
+      rerun.status = "RERUN_FAIL";
+      rerun.name = spec.uid;
+      if (Array.isArray(rerun.steps))
+        rerun.steps = rerun.steps.map((step) => ({ ...step, status: "FAIL" }));
+      await Test.create(rerun);
+    }
+
+    if (spec.investigate) {
+      await InvestigatedTest.deleteMany({ uid: spec.uid }).exec();
+      await InvestigatedTest.create({
+        uid: spec.uid,
+        product: SANDBOX_PRODUCT,
+        type: SANDBOX_TYPE,
+        caused_by: "Automation",
+        user: ADMIN_USER_ID,
+        create_at: new Date(),
+        failure: doc.failure || { error_message: "sandbox failure", stack_trace: "" },
+        customize_state: { label: "Needs investigation", color: "#3b82f6" },
+        comments: [],
+      });
+    }
+  }
+  console.log("  QA Sandbox failing tests seeded");
+}
+
+// D2.4 — lane comparison needs the same uid in two lanes. Clone one backend test
+// into an Orion/integration lane so the Comparison tab has a partner to diff.
+async function seedSharedLaneTest() {
+  const backendBuild = await Build.findOne({ product: PRODUCT, type: "backend" })
+    .sort({ build: -1 })
+    .lean();
+  // Nova/api is a single-dimension lane (linux / 22.04 / CI), so the compare
+  // dialog can match it exactly from product + type alone.
+  const partnerBuild = await Build.findOne({ product: "Nova", type: "api" })
+    .sort({ build: -1 })
+    .lean();
+  if (!backendBuild || !partnerBuild) return;
+
+  // Any test of the newest backend build works as the base row; it does not have
+  // to be failing, and the newest build is usually all-green.
+  const template = await Test.findOne({ build: backendBuild._id }).lean();
+  const sibling = await Test.findOne({ build: partnerBuild._id }).lean();
+  if (!template || !sibling) return;
+
+  // Keep the backend uid so the SAME test exists in both lanes — the Comparison
+  // tab matches rows by uid.
+  const uid = template.uid;
+  const doc = JSON.parse(JSON.stringify(template));
+  delete doc._id;
+  delete doc.__v;
+  doc.uid = uid;
+  doc.name = uid;
+  doc.build = partnerBuild._id;
+  doc.product = partnerBuild.product;
+  doc.type = partnerBuild.type;
+  // Take the partner lane metadata so the clone belongs to that lane.
+  ["stage", "platform", "platform_version", "browser", "extras_key", "environments"].forEach((key) => {
+    if (sibling[key] !== undefined) doc[key] = sibling[key];
+    else delete doc[key];
+  });
+  doc.status = "FAIL";
+  doc.is_rerun = false;
+  delete doc.old_status;
+  if (Array.isArray(doc.body))
+    doc.body = doc.body.map((step, i) => ({ ...step, status: i === 0 ? "PASS" : "FAIL" }));
+
+  await Test.deleteMany({ build: partnerBuild._id, uid }).exec();
+  await Test.create(doc);
+  console.log("  Shared-lane comparison test seeded");
+}
+
+// Mutation lane fixtures: every row FAILs and one is investigated with a
+// custom state, so the status/pin/custom-state specs always have the state
+// they need no matter what an earlier run did to the lane.
+async function seedMutationLaneFixtures() {
+  const build = await Build.findOne({ product: MUTATION_PRODUCT, type: MUTATION_TYPE })
+    .sort({ build: -1 })
+    .lean();
+  if (!build) return;
+
+  await Test.updateMany(
+    { build: build._id },
+    { $set: { status: "FAIL", is_rerun: false }, $unset: { old_status: "" } },
+  );
+
+  await InvestigatedTest.deleteMany({ product: MUTATION_PRODUCT, type: MUTATION_TYPE }).exec();
+  await InvestigatedTest.create({
+    uid: "sandbox/mutation-custom-state",
+    product: MUTATION_PRODUCT,
+    type: MUTATION_TYPE,
+    caused_by: "Automation",
+    user: ADMIN_USER_ID,
+    create_at: new Date(),
+    failure: { error_message: "sandbox mutation failure", stack_trace: "" },
+    customize_state: { label: "Needs investigation", color: "#3b82f6" },
+    comments: [],
+  });
+
+  // The lane setting carries the custom state so the context menu offers it.
+  await Setting.updateOne(
+    { product: MUTATION_PRODUCT, type: MUTATION_TYPE },
+    {
+      $set: {
+        investigated_setting: {
+          customize_state: [
+            { label: "Needs investigation", key: "needs_investigation", color: "#3b82f6", ttl: 30 },
+          ],
+        },
+      },
+    },
+    { upsert: true },
+  );
+  // One row is assigned to the admin so the assignee filter has something to
+  // narrow to ("Me" / "Unassigned") without touching any other lane (D1.8).
+  await Assignment.deleteMany({ product: MUTATION_PRODUCT, type: MUTATION_TYPE }).exec();
+  await Assignment.create({
+    product: MUTATION_PRODUCT,
+    type: MUTATION_TYPE,
+    uid: "sandbox/mutation-fail-b",
+    user: ADMIN_USER_ID,
+    username: "admin",
+    state: "OPEN",
+    failure: { error_message: "sandbox mutation failure", stack_trace: "" },
+    assign_at: new Date(),
+  });
+
+  console.log("  QA Sandbox mutation lane seeded");
+}
+
 async function seedSandboxQuarantine() {
   await QuarantinedTest.deleteMany({ product: SANDBOX_PRODUCT });
   const day = 24 * 60 * 60 * 1000;
@@ -2706,6 +2919,14 @@ async function main() {
   await Preset.deleteMany({ "lanes.product": { $in: [PRODUCT, ORION_PRODUCT, SANDBOX_PRODUCT] } });
   await AiAnalysis.deleteMany({ product: { $in: [PRODUCT, ORION_PRODUCT, SANDBOX_PRODUCT] } });
   console.log("  ✓ Cleared presets and AI analysis");
+  // Accounts created by the E2E suite (`e2e-<role>-<ts>`, see e2e/support/api.ts).
+  // A spec that dies before its afterAll leaks one, and the community licence only
+  // allows 5 seats — after a few runs the cap is hit and approving a new user is
+  // disabled, which made K5 skip/fail for reasons unrelated to the product.
+  const purgedUsers = await User.deleteMany({ username: /^e2e-/ });
+  if (purgedUsers.deletedCount) {
+    console.log(`  ✓ Cleared ${purgedUsers.deletedCount} leaked E2E user(s)`);
+  }
 
   await seedProductLine(
     PRODUCT,
@@ -2735,11 +2956,21 @@ async function main() {
   }
 
   // ── Orion/integration — extras-only lanes (region dimension, no predefined fields) ──
-  await seedProductLine(SANDBOX_PRODUCT, SANDBOX_TYPE, SANDBOX_UIDS, "sandbox", SANDBOX_META, {
+  // Read-only disposable lane (relations, quarantine actions).
+await seedProductLine(SANDBOX_PRODUCT, SANDBOX_TYPE, SANDBOX_UIDS, "sandbox", SANDBOX_META, {
     stage: "CI",
     platform: "linux",
     platform_version: "22.04",
   });
+  await seedSandboxFailingTests();
+
+  // Mutation lane: rows the status/pin/triage specs may change freely.
+  await seedProductLine(MUTATION_PRODUCT, MUTATION_TYPE, MUTATION_UIDS, "sandbox", MUTATION_META, {
+    stage: "CI",
+    platform: "linux",
+    platform_version: "22.04",
+  });
+  await seedMutationLaneFixtures();
 
   const ORION_EXTRAS_ONLY = [
     { region: "us-east-1" },
@@ -2780,7 +3011,9 @@ async function main() {
   const acmeBuildCount = await Build.countDocuments({ product: PRODUCT });
   const orionBuildCount = await Build.countDocuments({ product: ORION_PRODUCT });
   const testCount = await Test.countDocuments();
+  await seedSharedLaneTest();
   console.log(
+
     `\n✅ Done! ${acmeBuildCount + orionBuildCount} builds (${acmeBuildCount} Acme + ${orionBuildCount} Orion), ${testCount} tests seeded.`,
   );
   console.log(

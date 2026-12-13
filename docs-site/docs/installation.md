@@ -92,7 +92,7 @@ Set `DBHost` in `.env` to your MongoDB URI (Atlas, a self-managed replica set, o
 
 ### What do I need before installing?
 
-- **Node.js 18** — runtime for the server (`engines` in `package.json` is `18.x`)
+- **Node.js 22+** — runtime for the server (`engines` in `package.json` is `>=22`)
 - **MongoDB 3 or newer** — database (local, Atlas, or AWS DocumentDB)
 
 ### How do I get UReport running without Docker?
