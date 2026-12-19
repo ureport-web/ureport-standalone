@@ -5,6 +5,7 @@ escapeRegex = (s) -> s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 bcrypt = require('bcrypt')
 User = require('../models/user')
 UserBilling = require('../models/userBilling')
+UserFav = require('../models/userFavorite')
 { getLicenseState } = require('../utils/license')
 
 AccessControl = require('../utils/ac_grants')
@@ -170,7 +171,12 @@ router.delete '/:id',  (req, res, next) ->
   exec((err, rs) ->
     if err
       return next(err)
-    res.json rs
+    # The favorite document is a per-user profile keyed by userid; it would stay
+    # behind forever once the account is gone.
+    UserFav.deleteOne({ userid: req.params.id }).exec (err2) ->
+      if err2
+        return next(err2)
+      res.json rs
   );
 
 # Get pending users

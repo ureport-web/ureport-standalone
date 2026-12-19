@@ -3,7 +3,6 @@ router = express.Router()
 mongoose = require('mongoose')
 bsonLib = require('bson')
 bsonInst = new bsonLib.BSON()
-AccessControl = require('../utils/ac_grants')
 { requireRole } = require('../utils/route_guards')
 
 Build = require('../models/build')
@@ -61,9 +60,7 @@ formatBytes = (bytes) ->
   else
     "#{(bytes / (1000 * 1000 * 1000)).toFixed(2)} GB"
 
-router.get '/stats', (req, res, next) ->
-  if (!AccessControl.canAccessReadAny(req.user.role, 'setting'))
-    return res.status(403).json({ error: "You don't have permission to perform this action" })
+router.get '/stats', requireRole('admin'), (req, res, next) ->
 
   db = mongoose.connection.db
 
@@ -98,9 +95,7 @@ router.get '/stats', (req, res, next) ->
     next(e)
 
 # Level 1: estimate bytes freed by deleting builds+tests before a date
-router.post '/estimate/before-date', (req, res, next) ->
-  if (!AccessControl.canAccessReadAny(req.user.role, 'setting'))
-    return res.status(403).json({ error: "You don't have permission to perform this action" })
+router.post '/estimate/before-date', requireRole('admin'), (req, res, next) ->
 
   { untilDate, fromDate } = req.body
   unless untilDate
@@ -145,9 +140,7 @@ router.post '/estimate/before-date', (req, res, next) ->
 STEP_SAMPLE_BUILDS = 150
 STEP_SAMPLE_TESTS = 3000
 STEP_SAMPLE_MAX_BUILD_TESTS = 2000
-router.post '/estimate/strip-steps', (req, res, next) ->
-  if (!AccessControl.canAccessReadAny(req.user.role, 'setting'))
-    return res.status(403).json({ error: "You don't have permission to perform this action" })
+router.post '/estimate/strip-steps', requireRole('admin'), (req, res, next) ->
 
   unless req.body.untilDate
     return res.status(400).json({ error: 'untilDate is required' })
@@ -208,9 +201,7 @@ estimateStripSteps = (cutoff, res, next) ->
   .catch (e) -> next(e)
 
 # Level 3: estimate bytes freed by deleting all builds under product+type
-router.post '/estimate/by-lane', (req, res, next) ->
-  if (!AccessControl.canAccessReadAny(req.user.role, 'setting'))
-    return res.status(403).json({ error: "You don't have permission to perform this action" })
+router.post '/estimate/by-lane', requireRole('admin'), (req, res, next) ->
 
   { product, type } = req.body
   unless product and type

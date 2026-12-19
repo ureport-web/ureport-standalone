@@ -41,6 +41,10 @@ describe 'Authorization gates', ->
     ['post',   "/api/build/purge/strip-steps", { untilDate: '2000-01-01' }]
     ['delete', "/api/quarantine/#{VALID_ID}", {}]
     ['delete', "/api/quarantine", { ids: [VALID_ID] }]
+    ['get',    "/api/admin/db/stats", {}]
+    ['post',   "/api/admin/db/estimate/before-date", { untilDate: '2030-01-01' }]
+    ['post',   "/api/admin/db/estimate/strip-steps", { untilDate: '2000-01-01' }]
+    ['post',   "/api/admin/db/estimate/by-lane", { product: 'uReport', type: 'API' }]
   ]
   operatorPlus = [
     ['post', "/api/build/comment/#{VALID_ID}", { comment: { message: 'x' } }]

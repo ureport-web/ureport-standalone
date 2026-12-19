@@ -68,16 +68,4 @@ router.put '/:id',  (req, res, next) ->
         res.json rs
   );
 
-# Delete
-router.delete '/:id',  (req, res, next) ->
-  if (!AccessControl.canAccessDeleteAnyIfOwn(req.user, req.params.id, component))
-    return res.status(403).json({"error": "You don't have permission"})
-
-  UserFav.deleteOne({_id: req.params.id}).
-  exec((err, rs) ->
-    if err
-      return next(err)
-    res.json rs
-  );
-
 module.exports = router
