@@ -65,10 +65,10 @@ describe 'Authentication session lifecycle', ->
         first = cookieOf(res1)
         auth.login server, admin, 200, (res2) ->
           second = cookieOf(res2)
-          chai.request(server).post('/api/audit/admin/filter').set('Cookie', first).send({}).end (err, kicked) ->
+          chai.request(server).get('/api/setting/find/all').set('Cookie', first).end (err, kicked) ->
             kicked.should.have.status 401
             kicked.body.code.should.equal 'SESSION_TERMINATED'
-            chai.request(server).post('/api/audit/admin/filter').set('Cookie', second).send({}).end (err2, alive) ->
+            chai.request(server).get('/api/setting/find/all').set('Cookie', second).end (err2, alive) ->
               alive.should.have.status 200
               done()
       return

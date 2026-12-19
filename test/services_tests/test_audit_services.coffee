@@ -2,6 +2,7 @@ server = require('../../app')
 auth = require('../api_objects/auth_api_object')
 audit = require('../api_objects/audit_api_object')
 Audit = require('../../src/models/audit')
+{ setCachedState, invalidateCache } = require('../../src/utils/license')
 
 chai = require('chai')
 chaiHttp = require('chai-http')
@@ -28,11 +29,23 @@ describe 'Audit endpoints', ->
     adminCookies  = undefined
 
     before (done) ->
+      # the admin log is the licensed audit_log feature (re-set before every test below)
+      setCachedState({ seats: 5, lanes: null, dashboards: null, features: ['audit_log'], valid: true, plan: 'pro', isCommunity: false })
       auth.login server, { username: 'Viewer', password: 'password' }, 200, (res) ->
         viewerCookies = res.headers['set-cookie'].pop().split(';')[0]
         auth.login server, { username: 'admin@test.com', password: 'password' }, 200, (adminRes) ->
           adminCookies = adminRes.headers['set-cookie'].pop().split(';')[0]
           done()
+      return
+
+    afterEach (done) ->
+      setCachedState({ seats: 5, lanes: null, dashboards: null, features: ['audit_log'], valid: true, plan: 'pro', isCommunity: false })
+      done()
+      return
+
+    after (done) ->
+      invalidateCache()
+      done()
       return
 
     it 'returns 403 for a viewer', (done) ->
@@ -63,6 +76,56 @@ describe 'Audit endpoints', ->
       return
 
   # ── Login audit records ──────────────────────────────────────────────────────
+
+  describe 'audit licence gate (audit_log)', ->
+    gateAdmin = undefined
+
+    before (done) ->
+      invalidateCache()
+      auth.login server, { username: 'admin@test.com', password: 'password' }, 200, (res) ->
+        gateAdmin = res.headers['set-cookie'].pop().split(';')[0]
+        done()
+      return
+
+    afterEach (done) ->
+      invalidateCache()
+      done()
+      return
+
+    it 'refuses an admin on a community licence with the feature message', (done) ->
+      invalidateCache()
+      chai.request(server).post('/api/audit/admin/filter').set('Cookie', gateAdmin).send({}).end (err, res) ->
+        res.should.have.status 403
+        res.body.error.should.contain 'audit_log'
+        done()
+      return
+
+    it 'allows the admin log once the licence includes audit_log', (done) ->
+      setCachedState({ seats: 5, lanes: null, dashboards: null, features: ['audit_log'], valid: true, plan: 'pro', isCommunity: false })
+      chai.request(server).post('/api/audit/admin/filter').set('Cookie', gateAdmin).send({ page: 1, perPage: 1 }).end (err, res) ->
+        res.should.have.status 200
+        done()
+      return
+
+    it 'refuses the per-test history filter without audit_log', (done) ->
+      invalidateCache()
+      chai.request(server).post('/api/audit/filter').set('Cookie', gateAdmin)
+        .send({ product: 'x', type: 'y', uid: 'z', since: '2020-01-01' })
+        .end (err, res) ->
+          res.should.have.status 403
+          res.body.error.should.contain 'audit_log'
+          done()
+      return
+
+    it 'allows the per-test history filter when the licence includes audit_log', (done) ->
+      setCachedState({ seats: 5, lanes: null, dashboards: null, features: ['audit_log'], valid: true, plan: 'pro', isCommunity: false })
+      chai.request(server).post('/api/audit/filter').set('Cookie', gateAdmin)
+        .send({ product: 'x', type: 'y', uid: 'z', since: '2020-01-01' })
+        .end (err, res) ->
+          res.should.have.status 200
+          done()
+      return
+
   describe 'Login audit trail', ->
     before (done) ->
       # Attempt bad login — creates LOGIN_FAIL record

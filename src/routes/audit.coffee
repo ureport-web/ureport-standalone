@@ -4,7 +4,7 @@ moment = require('moment');
 
 Audit = require('../models/audit')
 ObjectId = require('mongoose').Types.ObjectId;
-AccessControl = require('../utils/ac_grants')
+{ requireRole, requireFeature } = require('../utils/route_guards')
 
 # router.delete '/:id',  (req, res, next) ->
 #   Audit.deleteOne({_id: req.params.id}).
@@ -15,7 +15,10 @@ AccessControl = require('../utils/ac_grants')
 #     res.json rs
 #   );
 
-router.post '/filter',  (req, res, next) ->
+# The audit trail is the licensed `audit_log` feature (Business and above).
+# `/filter` is the per-test history; `/admin/filter` is the admin log and
+# additionally needs the admin role.
+router.post '/filter', requireFeature('audit_log'), (req, res, next) ->
     if(!req.body.product)
         res.status(400)
         return res.json {error: "Product is mandatory"}
@@ -47,9 +50,7 @@ router.post '/filter',  (req, res, next) ->
         res.json rs
     );
 
-router.post '/admin/filter', (req, res, next) ->
-    if (!AccessControl.canAccessReadAny(req.user?.role, 'audit'))
-        return res.status(403).json({"error": "You don't have permission to perform this action"})
+router.post '/admin/filter', requireRole('admin'), requireFeature('audit_log'), (req, res, next) ->
 
     page = parseInt(req.body.page) or 1
     perPage = parseInt(req.body.perPage) or 50
