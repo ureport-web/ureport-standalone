@@ -13,6 +13,19 @@ var port = normalizePort(process.env.PORT);
 console.log("Detected environment ", process.env.NODE_ENV);
 console.log("Detected port ", process.env.PORT);
 
+// Mongoose 5.13 ships the MongoDB driver 3.7, which parses connection strings
+// with Node's legacy url.parse(). Node 23+ throws on the multi-host URI the
+// driver builds from a mongodb+srv:// record -> "URI malformed, cannot be parsed".
+// The supported runtime is Node 22 (package.json engines, .node-version, .nvmrc
+// and the Docker image all pin it).
+var nodeMajor = parseInt(process.versions.node.split(".")[0], 10);
+if (nodeMajor > 22) {
+  console.warn(
+    "[startup] Node " + process.version + " is not supported - run Node 22. " +
+      "mongoose 5.13's MongoDB driver cannot parse mongodb+srv / multi-host connection strings on newer Node versions.",
+  );
+}
+
 try {
   /**
    * Module dependencies.

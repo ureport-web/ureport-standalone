@@ -80,7 +80,7 @@ docker compose -f docker/docker-compose.yml up --build -d --wait
 
 ### Option B — Bare metal
 
-**Prerequisites:** Node.js ≥ 22, MongoDB ≥ 3.0
+**Prerequisites:** Node.js **22.x** (pinned in `engines`, `.node-version`, `.nvmrc` and the Docker image — Node 23+ breaks the bundled MongoDB driver's `mongodb+srv` URI parsing; see Troubleshooting), MongoDB ≥ 3.0
 
 1. Clone the repo.
 2. Run `npm install`.

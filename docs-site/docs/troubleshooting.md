@@ -12,6 +12,21 @@ Solutions to common issues. If the problem is with a specific feature, the featu
 
 ## Common Issues
 
+### Deploy fails with `MongoParseError: URI malformed, cannot be parsed`
+
+The bundled MongoDB driver (mongoose 5.13 / driver 3.7) parses connection strings with
+Node's legacy `url.parse()`. Node 23+ throws for the multi-host URI the driver builds
+from a `mongodb+srv://` address (the stack points at `mongodb/.../core/uri_parser.js`),
+so the server crashes during startup on hosts that default to the newest Node.
+
+**Fix:** run **Node 22**. The repository pins it — `engines.node` is `22.x`,
+`.node-version` / `.nvmrc` say `22.22.3`, and the Docker image is Node 22. On Render,
+check the deploy log for `Using Node.js version ... via .../package.json`; the pinned
+`engines` field now selects Node 22, and the `NODE_VERSION` environment variable
+(e.g. `22.22.3`) overrides it if needed. Upgrading mongoose to a driver that uses the
+WHATWG URL API is the long-term fix.
+
+
 ### Tests Not Appearing
 
 UReport receives results in three steps: create a build, submit tests to it, then finalize the build (see [Getting Started](./getting-started.md)). Work through them in order.
